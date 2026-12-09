@@ -9,11 +9,13 @@
 
 Сейчас:
 **JC3248W535EN**.  
-**ESP32-S3-DevKit**. 
+**ESP32-S3-DevKit**.
+
+##Ссылка на прошивальщик
+https://pet-nec.github.io/NecRadio-IDF-EN-RU/
 
 ## Сборка
 
-Ссылка на прошивальщик https://pet-nec.github.io/NecRadio-IDF-EN-RU/
 
 Нужен установленный [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/get-started/windows-setup.html) 5.3+.
 
