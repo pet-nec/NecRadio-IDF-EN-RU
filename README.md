@@ -40,4 +40,49 @@ Tools Arduino: USB CDC / Hardware CDC and JTAG. Здесь то же: `CONFIG_ES
 
 Язык экрана и веб-интерфейса выбирается в прошивальщике (`Z-Flash.bat`, переключатель «Русский / English» справа вверху) и вшивается при сборке: `NR_LANG_EN` в `components/board/include/kit_config.h` (0 — русский, 1 — английский). Строки прошивки — макрос `TR("рус", "eng")` из `nr_lang.h`; веб-страница — `data/main.html.gz` (русская) и `data/main_en.html.gz` (английская).
 
+The display and web interface language is chosen in the flasher (`Прошить.bat`, "Русский / English" switch at the top right) and built into the firmware: `NR_LANG_EN` in `components/board/include/kit_config.h`. Firmware strings use `TR("ru", "en")` from `nr_lang.h`; the web page is `data/main.html.gz` (Russian) / `data/main_en.html.gz` (English).
+
+## Публикация новой версии
+
+Номер версии — это git-тег. Тег `v1.2.3` собирается в GitHub Actions на ESP-IDF 5.5.6 и становится релизом **latest** с версией `1.2.3` внутри прошивки (её показывает страница обновления и экран загрузки). Сборка на компьютере через `Прошить.bat` по-прежнему ставит версию `2.1`, пока тег не задан.
+
+Радио само сравнивает не номер, а контрольную сумму ELF: новый `NecRadio-update.bin` в latest оно предложит установить.
+
+```
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+Каждый push и pull request только проверяет сборку. Релиз появляется сам, только из тега вида `v1.2.3`. Репозиторий должен быть публичным, иначе радио не скачает файл.
+
+В релизе два файла:
+
+- `NecRadio-update.bin` — тот же адрес, что уже в радио: `https://github.com/<пользователь>/<репозиторий>/releases/latest/download/NecRadio-update.bin`. Это универсальный образ, как кнопка «Собрать bin для обновления»: пины, экран, опции и язык берутся из памяти радио (их записала полная прошивка). Отдельные файлы RU и EN этот адрес бы сломали, поэтому их нет.
+- `NecRadio-full.bin` — полная прошивка для новой платы (загрузчик, таблица разделов, приложение, SPIFFS). Писать с адреса `0x0`. Настройки — текущие для JC3248 в репозитории: язык из `flash_settings.json` (русский), FM, BT, USB-флешка, ИК на GPIO44; внешний ЦАП и энкодер — как в `kit_config.h`.
+
+Звуки `hello`, `net_lost`, `net_ok` и `doorbell` в git не входят. Пока файлов нет, автоматическая прошивка их не играет. Чтобы они попали в релиз, положите их в `data/` и `components/player/clips/` и закоммитьте (в `.gitignore` для этих путей есть исключение).
+
+Ручной `tools/github_release/publish_release.ps1` тоже метит свой релиз как latest. Для обычной публикации хватает тега.
+
+## Publishing a new version
+
+The version number is the git tag. Tag `v1.2.3` is built on GitHub Actions with ESP-IDF 5.5.6 and published as the **latest** release, with version `1.2.3` inside the firmware (shown on the update page and the boot screen). A build on the PC via `Прошить.bat` still uses version `2.1` until a tag is set.
+
+The radio does not compare that number. It compares the ELF checksum, so a new `NecRadio-update.bin` on latest is offered as an update.
+
+```
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+Every push and pull request only checks that the firmware builds. A release is created only from a tag shaped like `v1.2.3`. The repository has to be public, or the radio cannot download the file.
+
+A release has two files:
+
+- `NecRadio-update.bin` — the address already set on the radio: `https://github.com/<user>/<repo>/releases/latest/download/NecRadio-update.bin`. This is the universal image, same as "Build update bin": pins, panel, options and language come from the radio's memory (written there by a full flash). Separate RU and EN files would break that address, so there is one file.
+- `NecRadio-full.bin` — full image for a new board (bootloader, partition table, app, SPIFFS). Flash at `0x0`. Settings are the JC3248 ones committed in the repo: language from `flash_settings.json` (Russian), FM, BT, USB drive, IR on GPIO44; external DAC and encoder as in `kit_config.h`.
+
+The `hello`, `net_lost`, `net_ok` and `doorbell` clips are not in git. Until those files are committed, an automatic build does not play them. Put them in `data/` and `components/player/clips/` and commit them (`.gitignore` already has exceptions for these paths) to include them in a release.
+
+The manual `tools/github_release/publish_release.ps1` also marks its release as latest. A tag is enough for a normal publish.
 The display and web interface language is chosen in the flasher (`Z-Flash.bat`, "Русский / English" switch at the top right) and built into the firmware: `NR_LANG_EN` in `components/board/include/kit_config.h`. Firmware strings use `TR("ru", "en")` from `nr_lang.h`; the web page is `data/main.html.gz` (Russian) / `data/main_en.html.gz` (English).

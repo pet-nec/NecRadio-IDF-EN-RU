@@ -11,6 +11,16 @@ pre-parity-*.bin
 # not for the repository
 /NecRadio-IDF-EN-RU/
 /bin/
+/dist/
+components/app/include/fw_version.h
 *.mp3
 *.log
 *.wav
+# These clips are embedded when present (see components/player/CMakeLists.txt).
+# The patterns above hide them; the exceptions let you `git add` the real files
+# so a GitHub release plays the same sounds as a build on the PC.
+!data/hello.mp3
+!data/hello.wav
+!data/net_lost.wav
+!data/net_ok.wav
+!components/player/clips/doorbell.wav

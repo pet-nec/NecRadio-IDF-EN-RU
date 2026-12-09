@@ -1,0 +1,102 @@
+# JC3248 (ESP32-S3) firmware. Every push and pull request builds the same two
+# images flash.ps1 would: the universal web-update bin and the merged full image.
+# A version tag v1.2.3 also publishes them as a GitHub Release marked latest.
+# Radios already download NecRadio-update.bin from
+# https://github.com/<owner>/<repo>/releases/latest/download/NecRadio-update.bin
+name: Firmware
+
+on:
+  push:
+  pull_request:
+
+# A tag push and the pull request for the same commit should not cancel each other.
+concurrency:
+  group: firmware-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ESP-IDF 5.5.6
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.ver.outputs.release }}
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Version from tag
+        id: ver
+        run: |
+          set -euo pipefail
+          release=false
+          tag=""
+          version=""
+          # v1.2.3 only. The leading v is not part of the version the radio shows
+          # (the update log already prints "v%s").
+          if [[ "${GITHUB_REF}" =~ ^refs/tags/(v([0-9]+\.[0-9]+\.[0-9]+))$ ]]; then
+            release=true
+            tag="${BASH_REMATCH[1]}"
+            version="${BASH_REMATCH[2]}"
+          fi
+          echo "release=${release}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Release=${release} tag=${tag} version=${version}"
+
+      - name: Build with ESP-IDF 5.5.6
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.6
+          target: esp32s3
+          extra_docker_args: -e NECRADIO_VERSION=${{ steps.ver.outputs.version }}
+          command: bash tools/ci/build_firmware.sh
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: necradio-firmware
+          path: |
+            dist/NecRadio-update.bin
+            dist/NecRadio-full.bin
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.ver.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes_file=$(mktemp)
+          cat > "$notes_file" << EOF
+          NecRadio ${VERSION} for JC3248 (ESP32-S3), ESP-IDF 5.5.6.
+
+          - NecRadio-update.bin — веб-обновление. Адрес в радио не меняется: releases/latest/download/NecRadio-update.bin. Универсальный образ: пины, экран, опции и язык радио берёт из своей памяти.
+          - NecRadio-full.bin — полная прошивка (загрузчик, таблица разделов, приложение, SPIFFS). Записать с адреса 0x0.
+
+          NecRadio ${VERSION} for the JC3248 (ESP32-S3), ESP-IDF 5.5.6.
+
+          - NecRadio-update.bin — web/OTA update. The radio keeps using releases/latest/download/NecRadio-update.bin. Universal image: pins, panel, options and language come from the radio's own memory.
+          - NecRadio-full.bin — full image (bootloader, partition table, app, SPIFFS). Flash at address 0x0.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/NecRadio-update.bin dist/NecRadio-full.bin --clobber
+            gh release edit "$TAG" --latest --title "$TAG" --notes-file "$notes_file"
+          else
+            gh release create "$TAG" dist/NecRadio-update.bin dist/NecRadio-full.bin \
+              --verify-tag \
+              --latest \
+              --title "$TAG" \
+              --notes-file "$notes_file"
+          fi
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets \
+            --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[].name]}'
