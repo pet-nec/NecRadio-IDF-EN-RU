@@ -1,0 +1,610 @@
+import { ESPLoader, ESPRESSIF_VID, Transport } from './vendor/esptool-bundle.js';
+import { md5Hex } from './md5.js';
+import { ACTIONS, PIN_DEFS, RESERVED, validatePins } from './pins.js';
+import { buildNvsPartition } from './nvs.js';
+import { DISPLAYS, JC_IR_PIN, defaultChoices, kitBlobFromChoices } from './settings.js';
+
+const STORE = 'necradio-webflash-v1';
+const BT_TX = 43;
+const BT_RX = 44;
+
+const STR = {
+    title: ['Прошивка из браузера', 'Flash from the browser'],
+    lede: [
+        'Chrome или Edge, кабель USB. ESP-IDF и исходники не нужны: страница записывает готовую прошивку и ваши настройки.',
+        'Chrome or Edge, a USB cable. No ESP-IDF and no download of the project: the page writes a ready-made firmware and your settings.',
+    ],
+    noSerial: [
+        'Этот браузер не умеет прошивать по USB. Откройте страницу в Chrome или Edge.',
+        'This browser cannot flash over USB. Open the page in Chrome or Edge.',
+    ],
+    s1: [
+        'Нужен Chrome или Edge и кабель с данными, не только зарядкой.',
+        'Use Chrome or Edge and a data cable, not a charge-only cable.',
+    ],
+    s2: [
+        'Если порт не появляется: зажмите BOOT, нажмите и отпустите RST (или переподключите USB), отпустите BOOT. Так нужно, когда прошивка держит USB как флешку.',
+        'If no port appears: hold BOOT, press and release RST (or replug USB), release BOOT. That is required when the firmware is using USB as a flash drive.',
+    ],
+    s3: [
+        'Выберите плату и настройки. Язык этой страницы — язык экрана и веб-страницы радио.',
+        'Pick the board and the options. The language of this page is the language of the radio screen and its web page.',
+    ],
+    s4: [
+        'Нажмите «Прошить» и в окне браузера выберите порт (USB JTAG, CP210, CH340).',
+        'Press Flash and, in the browser window, pick the port (USB JTAG, CP210, CH340).',
+    ],
+    s5: [
+        'Не отключайте кабель, пока полоска не дойдёт до конца. Это несколько минут.',
+        'Leave the cable plugged in until the bar finishes. It takes a few minutes.',
+    ],
+    s6: [
+        'Готово. Если настройки записаны заново, телефон подключается к Wi‑Fi NecRadio-Setup (без пароля) и открывает http://192.168.4.1',
+        'Done. If settings were written, join the phone to Wi‑Fi NecRadio-Setup (no password) and open http://192.168.4.1',
+    ],
+    board: ['1. Плата', '1. Board'],
+    boardHint: [
+        'Образ рассчитан на ESP32-S3 с octal PSRAM и флешем 16 МБ, как прошивальщик на компьютере. JC3248 — экран на плате. DevKit — внешний SPI-экран.',
+        'The image is built for an ESP32-S3 with octal PSRAM and 16 MB flash, same as the desktop flasher. JC3248 has the panel on the board. DevKit uses an external SPI panel.',
+    ],
+    display: ['2. Дисплей', '2. Display'],
+    panel: ['Панель', 'Panel'],
+    dispJc: [
+        'У JC3248 экран уже на плате: AXS15231B. Список закрыт.',
+        'JC3248 has its panel on the board (AXS15231B). The list is locked.',
+    ],
+    dispDv: [
+        'Один образ на все эти панели: тип записывается в память радио.',
+        'One image covers all of these panels: the type is stored in the radio’s memory.',
+    ],
+    invert: ['Инверсия цветов', 'Invert colours'],
+    invertHint: [
+        'Если цвета как на негативе. Модули одного типа бывают разные. У JC3248 галочка не действует.',
+        'Tick this if the colours look like a negative. Modules of the same type differ. On JC3248 the box does nothing.',
+    ],
+    dac: ['3. Внешний ЦАП', '3. External DAC'],
+    yes: ['Да', 'Yes'],
+    no: ['Нет', 'No'],
+    dacJc: [
+        'JC3248: Нет — динамик на плате. Да — внешний ЦАП: BCLK 9, DOUT 14, LRC 46.',
+        'JC3248: No = speaker on the board. Yes = external DAC: BCLK 9, DOUT 14, LRC 46.',
+    ],
+    dacDv: [
+        'DevKit: ЦАП один, BCK 41, LCK 42, DIN 40. «Да» и «Нет» звук не глушат.',
+        'DevKit: one DAC, BCK 41, LCK 42, DIN 40. Both Yes and No keep the sound on.',
+    ],
+    enc: ['4. Энкодер', '4. Encoder'],
+    mods: ['5. Модули', '5. Modules'],
+    bt: ['BT-компаньон', 'BT companion'],
+    usb: ['USB-флешка', 'USB drive'],
+    modHint: [
+        'FM — RDA5807 по I2C. BT — второй ESP32 по UART. USB выкл.: разъём остаётся портом компьютера. USB вкл.: флешка FAT32, порт пропадает, следующая прошивка только с BOOT + RST.',
+        'FM is an RDA5807 on I2C. BT is a second ESP32 on UART. USB off: the connector stays a PC port. USB on: a FAT32 flash drive, the port disappears, the next flash needs BOOT + RST.',
+    ],
+    usbWarn: [
+        'После перезагрузки этот USB-порт исчезнет, пока не зажмёте BOOT.',
+        'After reboot this USB port disappears until you hold BOOT.',
+    ],
+    extra: ['6. Кнопки и ИК', '6. Buttons and IR'],
+    btnCount: ['Кнопок', 'Buttons'],
+    ir: ['ИК-пульт NEC (VS1838)', 'NEC IR remote (VS1838)'],
+    irJc: ['ИК-пульт NEC (VS1838) на GPIO{gpio}', 'NEC IR remote (VS1838) on GPIO{gpio}'],
+    btnHint: [
+        'Кнопки только на DevKit: между GPIO и GND, подтяжка внутренняя. На JC3248 ИК-приёмник сидит на GPIO44.',
+        'Buttons are DevKit only: between a GPIO and GND, internal pull-up. On JC3248 the IR receiver is on GPIO44.',
+    ],
+    fmI2s: ['FM-звук в ЦАП по I2S (RDA5807FP)', 'FM sound to the DAC via I2S (RDA5807FP)'],
+    fmI2sHint: [
+        'Только чип RDA5807FP (у M нет I2S) и только DevKit. Выкл. — аналоговый выход, как у RDA5807M.',
+        'RDA5807FP only (the M has no I2S), DevKit only. Off = analog output, as on the RDA5807M.',
+    ],
+    pins: ['Пины DevKit (GPIO)', 'DevKit pins (GPIO)'],
+    touch: ['Тач XPT2046', 'XPT2046 touch'],
+    sd: ['SD-карта', 'SD card'],
+    sdBus: ['SD на своей шине SPI', 'SD on its own SPI bus'],
+    sdHint: [
+        'Без своей шины карта сидит на SPI экрана (общий SCK/MOSI/MISO, свой только CS). Своя шина — отдельные SCK/MOSI/MISO (SPI3).',
+        'Without its own bus the card shares the display SPI (common SCK/MOSI/MISO, its own CS). Its own bus means separate SCK/MOSI/MISO (SPI3).',
+    ],
+    pinReset: ['По умолчанию', 'Defaults'],
+    mem: ['Память', 'Memory'],
+    writeSettings: [
+        'Записать настройки выше. Сеть Wi‑Fi на радио сотрётся, её задают заново через NecRadio-Setup.',
+        'Write the options above. The Wi‑Fi network on the radio is cleared and set up again via NecRadio-Setup.',
+    ],
+    keepSettings: [
+        'Оставить то, что уже лежит в радио (Wi‑Fi, пины, язык). Форма выше на плату не попадёт.',
+        'Keep what is already stored on the radio (Wi‑Fi, pins, language). The form above is not written to the board.',
+    ],
+    erase: ['Стереть всю флеш перед записью', 'Erase the whole flash first'],
+    eraseHint: [
+        'Стирание убирает и пользовательский раздел, который обычная прошивка не трогает. Станции из образа всё равно записываются заново.',
+        'Erasing also removes the user area a normal flash leaves alone. Stations from the image are written again either way.',
+    ],
+    slow: ['Медленнее, но надёжнее (115200)', 'Slower, more reliable (115200)'],
+    flash: ['Прошить', 'Flash'],
+    foot: [
+        'Прошивка с этой страницы. Обновление уже прошитых радио по-прежнему качает NecRadio-update.bin из последнего релиза.',
+        'Firmware from this page. Radios that are already flashed still download NecRadio-update.bin from the latest release.',
+    ],
+    pinRange: ['{name}: GPIO{gpio} вне 0…48', '{name}: GPIO{gpio} is outside 0…48'],
+    pinTaken: ['{name}: GPIO{gpio} занят ({why})', '{name}: GPIO{gpio} is taken ({why})'],
+    pinDup: ['GPIO{gpio} выбран дважды: {a} и {b}', 'GPIO{gpio} is used twice: {a} and {b}'],
+    notReady: [
+        'Образов прошивки на этой копии страницы нет. Их выкладывает сборка GitHub Actions на https://pet-nec.github.io/NecRadio-IDF-EN-RU/ после включения Pages.',
+        'This copy of the page has no firmware images. GitHub Actions publishes them at https://pet-nec.github.io/NecRadio-IDF-EN-RU/ once Pages is enabled.',
+    ],
+    portCancel: ['Порт не выбран.', 'No port selected.'],
+    notS3: ['Это не ESP32-S3 ({chip}). Прошивка не записана.', 'This is not an ESP32-S3 ({chip}). Nothing was written.'],
+    flashSmall: [
+        'На модуле флеш {detected}, образу нужно больше места. Запись остановлена.',
+        'The module reports {detected} of flash and the image needs more. Flashing stopped.',
+    ],
+    flashWarn: [
+        'Модуль сообщает флеш {detected}. Образ собран как 16 МБ, octal PSRAM. Запись продолжится: если плата другая, она может не загрузиться.',
+        'The module reports {detected} of flash. The image is built as 16 MB, octal PSRAM. Flashing continues: a different board may not boot.',
+    ],
+    bootHold: [
+        'Порт не ответил. Зажмите BOOT, нажмите RST, отпустите BOOT и повторите.',
+        'The port did not answer. Hold BOOT, press RST, release BOOT, and try again.',
+    ],
+    doneKeep: [
+        'Готово. Старые настройки оставлены. Радио перезагрузится в новую прошивку.',
+        'Done. Previous settings were kept. The radio reboots into the new firmware.',
+    ],
+    doneWrite: [
+        'Готово. Подключите телефон к Wi‑Fi NecRadio-Setup и откройте http://192.168.4.1',
+        'Done. Join Wi‑Fi NecRadio-Setup and open http://192.168.4.1',
+    ],
+    doneUsb: [
+        'USB-флешка включена: порт сейчас пропадёт. Следующая прошивка — с зажатым BOOT.',
+        'USB drive is on: the port will now disappear. The next flash needs BOOT held.',
+    ],
+    sumJc: ['JC3248, экран AXS15231B, язык {lang}', 'JC3248, AXS15231B panel, language {lang}'],
+    sumDv: ['DevKit, {panel}, язык {lang}', 'DevKit, {panel}, language {lang}'],
+    sumWrite: ['Настройки будут записаны.', 'Settings will be written.'],
+    sumKeep: ['Настройки на плате не изменятся.', 'Settings already on the board stay as they are.'],
+    sumErase: ['Вся флеш будет стёрта.', 'The whole flash will be erased.'],
+    dl: ['Скачивание {name}', 'Downloading {name}'],
+    file: ['Запись {i} из {n}', 'Writing {i} of {n}'],
+    badHash: ['Файл {name} скачался с другой контрольной суммой.', 'File {name} downloaded with a different checksum.'],
+    badMagic: ['Файл {name} не похож на прошивку.', 'File {name} does not look like firmware.'],
+};
+
+let lang = 'ru';
+let manifest = { ready: false };
+let busy = false;
+let termBuf = '';
+
+function L(key) {
+    const row = STR[key];
+    return row ? row[lang === 'en' ? 1 : 0] : key;
+}
+
+function fill(key, vars) {
+    return L(key).replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+}
+
+function $(id) {
+    return document.getElementById(id);
+}
+
+function log(line) {
+    const el = $('log');
+    el.textContent += (el.textContent && !el.textContent.endsWith('\n') ? '\n' : '') + line + '\n';
+    el.scrollTop = el.scrollHeight;
+}
+
+function termWrite(text) {
+    termBuf += text;
+    const lines = termBuf.split('\n');
+    termBuf = lines.pop();
+    for (const line of lines) {
+        if (line.trim()) log(line);
+    }
+}
+
+function rebuildSelects(displayId, acts) {
+    const display = $('display');
+    display.replaceChildren();
+    for (const d of DISPLAYS) {
+        const opt = document.createElement('option');
+        opt.value = d.id;
+        opt.textContent = d[lang];
+        display.append(opt);
+    }
+    if (displayId) display.value = displayId;
+    for (let i = 0; i < 3; i++) {
+        const sel = $(`act${i}`);
+        sel.replaceChildren();
+        for (const a of ACTIONS) {
+            const opt = document.createElement('option');
+            opt.value = a.id;
+            opt.textContent = a[lang];
+            sel.append(opt);
+        }
+        if (acts && acts[i]) sel.value = acts[i];
+    }
+}
+
+function applyLang() {
+    document.documentElement.lang = lang;
+    document.title = `NecRadio — ${L('title')}`;
+    for (const el of document.querySelectorAll('[data-i18n]')) {
+        el.textContent = L(el.dataset.i18n);
+    }
+    $('lang-ru').classList.toggle('on', lang !== 'en');
+    $('lang-en').classList.toggle('on', lang === 'en');
+    const acts = [0, 1, 2].map((i) => $(`act${i}`).value);
+    rebuildSelects($('display').value, acts);
+    for (const d of PIN_DEFS) {
+        const lab = document.querySelector(`label[data-pin="${d.key}"] span`);
+        if (lab) lab.textContent = d[lang];
+    }
+    sync();
+}
+
+function buildPins() {
+    const grid = $('pin-grid');
+    for (const d of PIN_DEFS) {
+        const lab = document.createElement('label');
+        lab.className = 'pin';
+        lab.dataset.pin = d.key;
+        const span = document.createElement('span');
+        span.textContent = d[lang];
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.id = `pin-${d.key}`;
+        input.min = '0';
+        input.max = '48';
+        input.step = '1';
+        input.value = String(d.def);
+        lab.append(span, input);
+        grid.append(lab);
+    }
+    const acts = $('acts');
+    for (let i = 0; i < 3; i++) {
+        const sel = document.createElement('select');
+        sel.id = `act${i}`;
+        acts.append(sel);
+    }
+}
+
+function readForm() {
+    const ch = defaultChoices();
+    ch.lang = lang;
+    ch.board = document.querySelector('input[name="board"]:checked').value;
+    ch.display = $('display').value || 'ILI9341';
+    ch.dac = document.querySelector('input[name="dac"]:checked').value === '1';
+    ch.encoder = document.querySelector('input[name="encoder"]:checked').value === '1';
+    ch.fm = $('fm').checked;
+    ch.bt = $('bt').checked;
+    ch.usb = $('usb').checked;
+    ch.sd = $('sd').checked;
+    ch.sdBus = $('sdBus').checked;
+    ch.touch = $('touch').checked;
+    ch.invert = $('invert').checked;
+    ch.buttons = Number($('buttons').value);
+    ch.acts = [0, 1, 2].map((i) => $(`act${i}`).value);
+    ch.ir = $('ir').checked;
+    ch.fmI2s = $('fmI2s').checked;
+    ch.keep = $('keep').checked;
+    ch.erase = $('erase').checked;
+    ch.slow = $('slow').checked;
+    for (const d of PIN_DEFS) {
+        ch.pins[d.key] = Number($(`pin-${d.key}`).value);
+    }
+    return ch;
+}
+
+function writePins(pins) {
+    for (const d of PIN_DEFS) {
+        $(`pin-${d.key}`).value = String(pins[d.key]);
+    }
+}
+
+function writeForm(ch) {
+    lang = ch.lang === 'en' ? 'en' : 'ru';
+    document.documentElement.lang = lang;
+    document.title = `NecRadio — ${L('title')}`;
+    for (const el of document.querySelectorAll('[data-i18n]')) {
+        el.textContent = L(el.dataset.i18n);
+    }
+    $('lang-ru').classList.toggle('on', lang !== 'en');
+    $('lang-en').classList.toggle('on', lang === 'en');
+    document.querySelector(`input[name="board"][value="${ch.board}"]`).checked = true;
+    document.querySelector(`input[name="dac"][value="${ch.dac ? '1' : '0'}"]`).checked = true;
+    document.querySelector(`input[name="encoder"][value="${ch.encoder ? '1' : '0'}"]`).checked = true;
+    for (const id of ['fm', 'bt', 'usb', 'sd', 'sdBus', 'touch', 'invert', 'fmI2s', 'ir', 'erase', 'slow']) {
+        $(id).checked = !!ch[id];
+    }
+    $('keep').checked = !!ch.keep;
+    $('write-settings').checked = !ch.keep;
+    $('buttons').value = String(ch.buttons);
+    rebuildSelects(ch.display, ch.acts);
+    writePins(ch.pins);
+    for (const d of PIN_DEFS) {
+        const lab = document.querySelector(`label[data-pin="${d.key}"] span`);
+        if (lab) lab.textContent = d[lang];
+    }
+    sync();
+}
+
+function pinTitle(key) {
+    const d = PIN_DEFS.find((p) => p.key === key);
+    return d ? d[lang] : key;
+}
+
+function formatPinError(err) {
+    if (err.code === 'range') return fill('pinRange', { name: pinTitle(err.key), gpio: err.gpio });
+    if (err.code === 'taken') {
+        const why = RESERVED[err.gpio] ? RESERVED[err.gpio][lang] : '';
+        return fill('pinTaken', { name: pinTitle(err.key), gpio: err.gpio, why });
+    }
+    return fill('pinDup', { gpio: err.gpio, a: pinTitle(err.other), b: pinTitle(err.key) });
+}
+
+function sync() {
+    const ch = readForm();
+    const dv = ch.board === 'devkit';
+    $('sec-pins').hidden = !dv;
+    $('display').disabled = !dv;
+    $('invert').disabled = !dv;
+    $('buttons').disabled = !dv;
+    $('fmI2s').disabled = !dv || !ch.fm;
+    $('sdBus').disabled = !ch.sd;
+    $('erase').disabled = ch.keep;
+    if (ch.keep) $('erase').checked = false;
+    $('usb-warn').hidden = !ch.usb;
+    $('disp-note').textContent = dv ? L('dispDv') : L('dispJc');
+    $('dac-note').textContent = dv ? L('dacDv') : L('dacJc');
+    $('ir-text').textContent = dv ? L('ir') : fill('irJc', { gpio: JC_IR_PIN });
+    for (let i = 0; i < 3; i++) {
+        $(`act${i}`).disabled = !dv || ch.buttons <= i;
+    }
+    const groups = {
+        enc: ch.encoder, fm: ch.fm, bt: ch.bt,
+        b1: ch.buttons >= 1, b2: ch.buttons >= 2, b3: ch.buttons >= 3,
+        ir: ch.ir, fmi2s: ch.fm && ch.fmI2s, touch: ch.touch,
+        sd: ch.sd, sdbus: ch.sd && ch.sdBus,
+    };
+    for (const d of PIN_DEFS) {
+        const on = !d.grp || !!groups[d.grp];
+        const lab = document.querySelector(`label[data-pin="${d.key}"]`);
+        lab.classList.toggle('off', !on);
+        $(`pin-${d.key}`).disabled = !on;
+    }
+    const panel = DISPLAYS.find((d) => d.id === ch.display);
+    const head = dv
+        ? fill('sumDv', { panel: panel ? panel[lang] : ch.display, lang: ch.lang === 'en' ? 'EN' : 'RU' })
+        : fill('sumJc', { lang: ch.lang === 'en' ? 'EN' : 'RU' });
+    const mem = ch.keep ? L('sumKeep') : L('sumWrite');
+    const wipe = ch.erase && !ch.keep ? ` ${L('sumErase')}` : '';
+    $('summary').textContent = `${head}. ${mem}${wipe}`;
+    try {
+        localStorage.setItem(STORE, JSON.stringify(ch));
+    } catch {
+        /* private mode */
+    }
+}
+
+function loadChoices() {
+    const base = defaultChoices();
+    let saved = null;
+    try {
+        saved = JSON.parse(localStorage.getItem(STORE) || 'null');
+    } catch {
+        saved = null;
+    }
+    if (!saved) {
+        base.lang = (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
+        return base;
+    }
+    const pins = { ...base.pins, ...(saved.pins || {}) };
+    const acts = Array.isArray(saved.acts) && saved.acts.length === 3 ? saved.acts : base.acts;
+    return { ...base, ...saved, pins, acts };
+}
+
+async function sha256Hex(buf) {
+    const dig = await crypto.subtle.digest('SHA-256', buf);
+    return [...new Uint8Array(dig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function parseSize(label) {
+    const m = /^(\d+)MB$/i.exec(label || '');
+    return m ? Number(m[1]) * 1024 * 1024 : 0;
+}
+
+async function fetchBin(url, name) {
+    log(fill('dl', { name }));
+    const res = await fetch(new URL(url, import.meta.url), { cache: 'no-cache' });
+    if (!res.ok) {
+        throw new Error(`${name} HTTP ${res.status}`);
+    }
+    const data = new Uint8Array(await res.arrayBuffer());
+    const want = manifest.sha256 && manifest.sha256[name];
+    if (want && (await sha256Hex(data)) !== want.toLowerCase()) {
+        throw new Error(fill('badHash', { name }));
+    }
+    return data;
+}
+
+function setBusy(on) {
+    busy = on;
+    $('flash').disabled = on;
+}
+
+async function flash() {
+    if (busy) return;
+    sync();
+    const ch = readForm();
+    const err = validatePins(ch);
+    if (err) {
+        log(formatPinError(err));
+        const input = $(`pin-${err.key}`);
+        if (input) input.focus();
+        return;
+    }
+    if (!navigator.serial) {
+        log(L('noSerial'));
+        return;
+    }
+    if (!manifest.ready) {
+        log(L('notReady'));
+        return;
+    }
+    let port;
+    try {
+        port = await navigator.serial.requestPort();
+    } catch {
+        log(L('portCancel'));
+        return;
+    }
+    setBusy(true);
+    $('bar').value = 0;
+    const transport = new Transport(port);
+    try {
+        const files = await collectFiles(ch);
+        const info = port.getInfo ? port.getInfo() : {};
+        const nativeUsb = info.usbVendorId === ESPRESSIF_VID;
+        const baud = ch.slow || nativeUsb ? 115200 : 460800;
+        const loader = new ESPLoader({
+            transport,
+            baudrate: baud,
+            romBaudrate: 115200,
+            terminal: { clean() {}, write: termWrite, writeLine: (s) => termWrite(`${s}\n`) },
+        });
+        const chip = await loader.main('default_reset');
+        log(chip);
+        if (!String(chip).toLowerCase().includes('esp32-s3')) {
+            throw new Error(fill('notS3', { chip }));
+        }
+        let detected;
+        try {
+            detected = await loader.detectFlashSize();
+        } catch {
+            detected = undefined;
+        }
+        const need = manifest.offsets.spiffs + files.spiffs.length;
+        const have = parseSize(detected);
+        if (detected && have && have < need) {
+            throw new Error(fill('flashSmall', { detected }));
+        }
+        if (detected && detected !== '16MB') {
+            log(fill('flashWarn', { detected }));
+        }
+        const images = files.list;
+        await loader.writeFlash({
+            fileArray: images,
+            flashMode: manifest.flashMode || 'qio',
+            flashFreq: manifest.flashFreq || '80m',
+            flashSize: manifest.flashSize || '16MB',
+            eraseAll: ch.erase && !ch.keep,
+            compress: true,
+            calculateMD5Hash: md5Hex,
+            reportProgress: (index, written, total) => {
+                const pct = total ? Math.round((written / total) * 100) : 0;
+                $('bar').value = pct;
+                $('summary').textContent = `${fill('file', { i: index + 1, n: images.length })} ${pct}%`;
+            },
+        });
+        try {
+            await loader.after('hard_reset');
+        } catch {
+            log('RST');
+        }
+        $('bar').value = 100;
+        const lines = [ch.keep ? L('doneKeep') : L('doneWrite')];
+        if (ch.usb && !ch.keep) lines.push(L('doneUsb'));
+        for (const line of lines) log(line);
+        $('summary').textContent = lines.join(' ');
+    } catch (e) {
+        const msg = e && e.message ? e.message : String(e);
+        log(msg);
+        if (/sync|timeout|packet|port/i.test(msg)) log(L('bootHold'));
+    } finally {
+        try { await transport.disconnect(); } catch { /* already closed */ }
+        setBusy(false);
+    }
+}
+
+async function collectFiles(ch) {
+    const off = manifest.offsets || {};
+    if (!off.nvsSize || !off.otadataSize || !manifest.files) {
+        throw new Error(L('notReady'));
+    }
+    const spec = manifest.files;
+    const key = ch.board === 'devkit' ? 'devkit' : 'jc3248';
+    const [boot, part, app, spiffs] = await Promise.all([
+        fetchBin(spec.bootloader, 'bootloader'),
+        fetchBin(spec.partition, 'partition'),
+        fetchBin(spec[key], key),
+        fetchBin(spec.spiffs, 'spiffs'),
+    ]);
+    if (boot[0] !== 0xe9 || app[0] !== 0xe9) {
+        throw new Error(fill('badMagic', { name: 'app' }));
+    }
+    if (part[0] !== 0xaa || part[1] !== 0x50) {
+        throw new Error(fill('badMagic', { name: 'partition' }));
+    }
+    if (app.length > off.appSize || spiffs.length > off.spiffsSize) {
+        throw new Error(fill('badMagic', { name: 'size' }));
+    }
+    /* Erased otadata boots the first OTA slot. The new app is written there,
+     * so a radio that was running from the second slot still starts this image.
+     * NVS is a separate region: skipping it keeps Wi-Fi and the old kit. */
+    const otadata = new Uint8Array(off.otadataSize);
+    otadata.fill(0xff);
+    const list = [
+        { data: boot, address: off.bootloader },
+        { data: part, address: off.partition },
+        { data: otadata, address: off.otadata },
+        { data: app, address: off.app },
+        { data: spiffs, address: off.spiffs },
+    ];
+    if (!ch.keep) {
+        const nvs = buildNvsPartition(kitBlobFromChoices(ch), off.nvsSize);
+        list.push({ data: nvs, address: off.nvs });
+    }
+    list.sort((a, b) => a.address - b.address);
+    return { list, spiffs };
+}
+
+async function loadManifest() {
+    try {
+        const res = await fetch(new URL('firmware.json', import.meta.url), { cache: 'no-cache' });
+        if (res.ok) manifest = await res.json();
+    } catch {
+        manifest = { ready: false };
+    }
+    const ver = $('foot-ver');
+    if (manifest.ready) {
+        ver.textContent = manifest.version ? `· ${manifest.version}` : '';
+    }
+}
+
+function main() {
+    buildPins();
+    if (!navigator.serial) $('no-serial').hidden = false;
+    writeForm(loadChoices());
+    $('cfg').addEventListener('change', (ev) => {
+        if (ev.target.id === 'bt' && ev.target.checked) {
+            $('pin-BT_UART_TX').value = String(BT_TX);
+            $('pin-BT_UART_RX').value = String(BT_RX);
+        }
+        if (ev.target.id === 'keep' && ev.target.checked) $('erase').checked = false;
+        sync();
+    });
+    $('cfg').addEventListener('input', () => sync());
+    $('lang-ru').addEventListener('click', () => { lang = 'ru'; applyLang(); });
+    $('lang-en').addEventListener('click', () => { lang = 'en'; applyLang(); });
+    $('pin-reset').addEventListener('click', () => {
+        const fresh = defaultChoices();
+        writePins(fresh.pins);
+        sync();
+    });
+    $('flash').addEventListener('click', () => { flash(); });
+    loadManifest();
+}
+
+main();

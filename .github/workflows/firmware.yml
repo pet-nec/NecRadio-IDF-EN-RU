@@ -1,8 +1,10 @@
-# JC3248 (ESP32-S3) firmware. Every push and pull request builds the same two
-# images flash.ps1 would: the universal web-update bin and the merged full image.
-# A version tag v1.2.3 also publishes them as a GitHub Release marked latest.
+# JC3248 and ESP32-S3 DevKit firmware. Every push and pull request builds the
+# images flash.ps1 would, plus the pieces the browser flasher writes.
+# A version tag v1.2.3 also publishes a GitHub Release marked latest.
 # Radios already download NecRadio-update.bin from
 # https://github.com/<owner>/<repo>/releases/latest/download/NecRadio-update.bin
+# The browser cannot fetch that URL (the asset host sends no CORS header), so the
+# same bytes are deployed next to the site with GitHub Pages.
 name: Firmware
 
 on:
@@ -18,10 +20,37 @@ permissions:
   contents: read
 
 jobs:
+  nvs:
+    name: NVS partition matches the firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: NVS generator
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/nvs"
+          "$RUNNER_TEMP/nvs/bin/pip" install esp-idf-nvs-partition-gen
+          echo "$RUNNER_TEMP/nvs/bin" >> "$GITHUB_PATH"
+
+      - name: Compare blobs and partitions
+        run: |
+          set -euo pipefail
+          node --check webflash/app.js
+          node --check webflash/nvs.js
+          node webflash/test/nvs.test.mjs
+
   build:
     name: Build ESP-IDF 5.5.6
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     permissions:
       contents: write
     outputs:
@@ -56,16 +85,14 @@ jobs:
         with:
           esp_idf_version: v5.5.6
           target: esp32s3
-          extra_docker_args: -e NECRADIO_VERSION=${{ steps.ver.outputs.version }}
+          extra_docker_args: -e NECRADIO_VERSION=${{ steps.ver.outputs.version }} -e GITHUB_SHA=${{ github.sha }}
           command: bash tools/ci/build_firmware.sh
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
           name: necradio-firmware
-          path: |
-            dist/NecRadio-update.bin
-            dist/NecRadio-full.bin
+          path: dist/
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -78,21 +105,33 @@ jobs:
           set -euo pipefail
           notes_file=$(mktemp)
           cat > "$notes_file" << EOF
-          NecRadio ${VERSION} for JC3248 (ESP32-S3), ESP-IDF 5.5.6.
+          NecRadio ${VERSION} for JC3248 and ESP32-S3 DevKit, ESP-IDF 5.5.6.
 
-          - NecRadio-update.bin — веб-обновление. Адрес в радио не меняется: releases/latest/download/NecRadio-update.bin. Универсальный образ: пины, экран, опции и язык радио берёт из своей памяти.
-          - NecRadio-full.bin — полная прошивка (загрузчик, таблица разделов, приложение, SPIFFS). Записать с адреса 0x0.
+          - NecRadio-update.bin — веб-обновление JC3248. Адрес в радио не меняется: releases/latest/download/NecRadio-update.bin. Универсальный образ: пины, экран, опции и язык радио берёт из своей памяти.
+          - NecRadio-full.bin — полная прошивка JC3248 (загрузчик, таблица разделов, приложение, SPIFFS). Записать с адреса 0x0.
+          - NecRadio-devkit-update.bin — то же для ESP32-S3 DevKit: панель и пины из памяти радио.
+          - bootloader.bin, partition-table.bin, spiffs.bin — части, из которых страница прошивки собирает полную запись. Сама страница: https://pet-nec.github.io/NecRadio-IDF-EN-RU/
 
-          NecRadio ${VERSION} for the JC3248 (ESP32-S3), ESP-IDF 5.5.6.
+          NecRadio ${VERSION} for the JC3248 and an ESP32-S3 DevKit, ESP-IDF 5.5.6.
 
-          - NecRadio-update.bin — web/OTA update. The radio keeps using releases/latest/download/NecRadio-update.bin. Universal image: pins, panel, options and language come from the radio's own memory.
-          - NecRadio-full.bin — full image (bootloader, partition table, app, SPIFFS). Flash at address 0x0.
+          - NecRadio-update.bin — JC3248 web/OTA update. The radio keeps using releases/latest/download/NecRadio-update.bin. Universal image: pins, panel, options and language come from the radio's own memory.
+          - NecRadio-full.bin — full JC3248 image (bootloader, partition table, app, SPIFFS). Flash at address 0x0.
+          - NecRadio-devkit-update.bin — the same for an ESP32-S3 DevKit: panel and pins come from the radio's memory.
+          - bootloader.bin, partition-table.bin, spiffs.bin — pieces the flash page assembles into a full write. The page itself: https://pet-nec.github.io/NecRadio-IDF-EN-RU/
           EOF
+          assets=(
+            dist/NecRadio-update.bin
+            dist/NecRadio-full.bin
+            dist/NecRadio-devkit-update.bin
+            dist/bootloader.bin
+            dist/partition-table.bin
+            dist/spiffs.bin
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/NecRadio-update.bin dist/NecRadio-full.bin --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
             gh release edit "$TAG" --latest --title "$TAG" --notes-file "$notes_file"
           else
-            gh release create "$TAG" dist/NecRadio-update.bin dist/NecRadio-full.bin \
+            gh release create "$TAG" "${assets[@]}" \
               --verify-tag \
               --latest \
               --title "$TAG" \
@@ -100,3 +139,58 @@ jobs:
           fi
           gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets \
             --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[].name]}'
+
+  pages:
+    name: GitHub Pages
+    needs: [build, nvs]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Firmware just built
+        uses: actions/download-artifact@v4
+        with:
+          name: necradio-firmware
+          path: dist
+
+      - name: Assemble the site
+        run: |
+          set -euo pipefail
+          rm -rf site
+          mkdir -p site/firmware
+          cp webflash/index.html webflash/app.js webflash/style.css webflash/nvs.js \
+            webflash/md5.js webflash/pins.js webflash/settings.js webflash/.nojekyll site/
+          cp -a webflash/vendor site/vendor
+          cp dist/firmware.json site/firmware.json
+          cp dist/bootloader.bin dist/partition-table.bin dist/spiffs.bin \
+            dist/NecRadio-update.bin dist/NecRadio-devkit-update.bin site/firmware/
+          python3 - << 'PY'
+          import json
+          from pathlib import Path
+          m = json.loads(Path("site/firmware.json").read_text(encoding="utf-8"))
+          if m.get("ready") is not True:
+              raise SystemExit("firmware.json is not ready")
+          for key, rel in m["files"].items():
+              path = Path("site") / rel
+              if not path.is_file() or path.stat().st_size == 0:
+                  raise SystemExit(f"missing {path} for {key}")
+          print("site", m.get("version"), m["files"])
+          PY
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

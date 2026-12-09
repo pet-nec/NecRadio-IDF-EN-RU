@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Build the JC3248 firmware the way flash.ps1 does for a release:
-#   dist/NecRadio-full.bin    merged image (bootloader, partitions, app, SPIFFS), flash at 0x0
-#   dist/NecRadio-update.bin  app image for the web/OTA update (KIT_UNIVERSAL 1)
+# Build firmware the way flash.ps1 does for a release:
+#   dist/NecRadio-full.bin         JC3248 merged image, flash at 0x0 (KIT_UNIVERSAL 0)
+#   dist/NecRadio-update.bin       JC3248 app for OTA and the browser (KIT_UNIVERSAL 1)
+#   dist/NecRadio-devkit-update.bin  DevKit app, same idea (panel and pins from NVS)
+#   dist/bootloader.bin, partition-table.bin, spiffs.bin, firmware.json
+#     pieces the browser flasher writes around an NVS partition it builds itself
 #
-# Kit options are the committed headers (board_select.h, kit_config.h), which match
-# flash_settings.json for this board: Russian, FM, BT, USB host, IR on GPIO44.
-# DAC and encoder are not in the json; they stay as kit_config.h left them.
-# Language of an already flashed radio is not in the update bin: KIT_UNIVERSAL
-# reads pins, panel, options and language from NVS. One NecRadio-update.bin is the
-# file the radio downloads from .../releases/latest/download/NecRadio-update.bin.
+# Kit options of the JC3248 images are the committed headers (board_select.h,
+# kit_config.h): Russian, FM, BT, USB host, IR on GPIO44. DAC and encoder are not
+# in flash_settings.json; they stay as kit_config.h left them. KIT_UNIVERSAL reads
+# pins, panel, options and language from NVS, so one NecRadio-update.bin stays the
+# file radios download from .../releases/latest/download/NecRadio-update.bin.
 #
 # NECRADIO_VERSION=1.2.3 (or v1.2.3) writes that version into esp_app_desc and FW_VERSION.
-# Unset, both stay 2.1, same as a build from Прошить.bat / build.ps1.
+# Unset, the images stay 2.1, same as a build from Прошить.bat / build.ps1.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -47,10 +49,14 @@ if ! grep -Eq '#define KIT_UNIVERSAL 0\r?$' "$kit"; then
     exit 1
 fi
 kit_backup="$(mktemp)"
+board="components/board/include/board_select.h"
+board_backup="$(mktemp)"
 cp "$kit" "$kit_backup"
+cp "$board" "$board_backup"
 cleanup() {
     cp "$kit_backup" "$kit"
-    rm -f "$kit_backup" "$fw_header"
+    cp "$board_backup" "$board"
+    rm -f "$kit_backup" "$board_backup" "$fw_header"
 }
 trap cleanup EXIT
 
@@ -115,5 +121,56 @@ if ! strings build/full/NecRadio.elf | grep -F "NecRadio/${expect}" >/dev/null; 
     exit 1
 fi
 
+echo "=== DevKit universal image (panel, pins, options and language come from NVS) ==="
+python3 tools/ci/write_devkit_headers.py
+if ! grep -Eq '#define KIT_UNIVERSAL 1\r?$' "$kit"; then
+    echo "DevKit kit_config.h is not KIT_UNIVERSAL 1" >&2
+    exit 1
+fi
+if ! grep -q '#define NEC_BOARD_S3DEVKIT' "$board"; then
+    echo "DevKit board_select.h was not written" >&2
+    exit 1
+fi
+idf.py -B build/devkit build
+cp -f build/devkit/NecRadio.bin dist/NecRadio-devkit-update.bin
+python3 - "$expect" << 'PY'
+import pathlib, sys
+expect = sys.argv[1]
+upd = pathlib.Path("dist/NecRadio-devkit-update.bin").read_bytes()
+if not upd or upd[0] != 0xE9:
+    raise SystemExit("NecRadio-devkit-update.bin is not an app image")
+off = 24 + 8
+magic = int.from_bytes(upd[off:off + 4], "little")
+if magic != 0xABCD5432:
+    raise SystemExit(f"DevKit esp_app_desc magic is 0x{magic:08X}")
+version = upd[off + 16:off + 48].split(b"\x00", 1)[0].decode()
+if version != expect:
+    raise SystemExit(f"DevKit image version is {version!r}, expected {expect!r}")
+print(f"NecRadio-devkit-update.bin {len(upd)} bytes, version {version}")
+PY
+if ! strings build/devkit/NecRadio.elf | grep -F "NecRadio/${expect}" >/dev/null; then
+    echo "FW_VERSION ${expect} was not linked into the DevKit image" >&2
+    exit 1
+fi
+if ! strings build/devkit/NecRadio.elf | grep -F "ESP32-S3-DevKit" >/dev/null; then
+    echo "DevKit image is missing its board name" >&2
+    exit 1
+fi
+if strings build/devkit/NecRadio.elf | grep -F "JC3248W535EN" >/dev/null; then
+    echo "DevKit image contains the JC3248 board name" >&2
+    exit 1
+fi
+if ! strings build/update/NecRadio.elf | grep -F "JC3248W535EN" >/dev/null; then
+    echo "JC3248 update image is missing its board name" >&2
+    exit 1
+fi
+
+python3 tools/ci/firmware_manifest.py \
+    --build-dir build/full \
+    --flasher-args build/full/flasher_args.json \
+    --dist dist \
+    --version "$expect" \
+    --sha "${GITHUB_SHA:-}"
+
 chmod -R a+rX dist
-echo "Done: dist/NecRadio-update.bin dist/NecRadio-full.bin"
+echo "Done: dist/NecRadio-update.bin dist/NecRadio-full.bin dist/NecRadio-devkit-update.bin"
