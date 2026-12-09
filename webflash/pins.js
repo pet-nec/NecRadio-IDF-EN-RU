@@ -62,8 +62,8 @@ export const PIN_DEFS = [
     { key: 'BT_UART_TX', blob: 'bt_tx', grp: 'bt', def: 43, ru: 'BT TX (пин TX)', en: 'BT TX (TX pin)' },
     { key: 'BT_UART_RX', blob: 'bt_rx', grp: 'bt', def: 44, ru: 'BT RX (пин RX)', en: 'BT RX (RX pin)' },
     { key: 'HW_BTN1', blob: null, grp: 'b1', def: 16, ru: 'Кнопка 1', en: 'Button 1' },
-    { key: 'HW_BTN2', blob: null, grp: 'b2', def: 39, ru: 'Кнопка 2', en: 'Button 2' },
-    { key: 'HW_BTN3', blob: null, grp: 'b3', def: 47, ru: 'Кнопка 3', en: 'Button 3' },
+    { key: 'HW_BTN2', blob: null, grp: 'b2', def: 17, ru: 'Кнопка 2', en: 'Button 2' },
+    { key: 'HW_BTN3', blob: null, grp: 'b3', def: 48, ru: 'Кнопка 3', en: 'Button 3' },
     { key: 'IR_PIN', blob: null, grp: 'ir', def: 14, ru: 'ИК-приёмник', en: 'IR receiver' },
     { key: 'T_CS', blob: 't_cs', grp: 'touch', def: 7, ru: 'Тач CS', en: 'Touch CS' },
     { key: 'T_IRQ', blob: 't_irq', grp: 'touch', def: 3, ru: 'Тач IRQ', en: 'Touch IRQ' },
@@ -93,7 +93,8 @@ export const RESERVED = {
     36: { ru: 'PSRAM', en: 'PSRAM' },
     37: { ru: 'PSRAM', en: 'PSRAM' },
     46: { ru: 'S3 только вход / strapping', en: 'S3 input only / strapping' },
-    48: { ru: 'RGB светодиод DevKit', en: 'DevKit RGB LED' },
+    /* GPIO48 is the DevKit RGB LED. It is a legal choice: button 3 defaults
+     * there, and the firmware leaves the LED line free when that button is fitted. */
 };
 
 export function pinGroups(ch) {

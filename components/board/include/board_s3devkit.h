@@ -11,7 +11,9 @@
    PCM5102: BCK 41, LCK 42, DIN 40. SCK of the module to GND.
    FM RDA5807: SDA 2, SCL 21 (not 15 — that is SD CS).
    RDA5807FP I2S (flasher option): GPIO3 SCK->41, GPIO1 WS->42, GPIO2 SD->39.
-   Bluetooth companion UART: TX 17, RX 18. */
+   Bluetooth companion UART: TX 43, RX 44 (header pins TX/RX).
+   Extra buttons to GND: 16, 17, 48. GPIO48 is the RGB LED; it is left free
+   when that button is fitted. */
 
 #define BOARD_NAME "ESP32-S3-DevKit"
 
@@ -119,6 +121,17 @@
 #endif
 #ifndef BT_UART_RX
 #define BT_UART_RX 44  /* DevKit header pin RX (U0RXD) */
+#endif
+/* Extra buttons to GND. GPIO48 is the onboard RGB LED; board.c leaves that
+ * pin alone when button 3 is fitted, so the two do not fight. */
+#ifndef HW_BTN1
+#define HW_BTN1 16
+#endif
+#ifndef HW_BTN2
+#define HW_BTN2 17
+#endif
+#ifndef HW_BTN3
+#define HW_BTN3 48
 #endif
 #define BT_UART_NUM 1
 #define BT_UART_BAUD 115200

@@ -1,4 +1,5 @@
 #include "board.h"
+#include "kit_cfg.h"
 #include "driver/gpio.h"
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
@@ -32,8 +33,51 @@ void board_rgb_set(uint8_t r, uint8_t g, uint8_t b)
     }
 }
 
+/* A fitted button on the LED pin wins: holding the data line low would
+ * read as a pressed button and short the output when the button closes. */
+static int button_uses_pin(int pin)
+{
+    int n = g_kit.hw_btn_count;
+    if (n > 3) {
+        n = 3;
+    }
+    for (int i = 0; i < n; i++) {
+        if ((int)g_kit.hw_btn[i] == pin) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int board_rgb_yields_to_button(void)
+{
+    return button_uses_pin(RGB_PIN);
+}
+
+static void rgb_release(int yield_to_button)
+{
+    if (s_rgb_ch) {
+        rmt_disable(s_rgb_ch);
+        rmt_del_channel(s_rgb_ch);
+        s_rgb_ch = NULL;
+    }
+    if (s_rgb_enc) {
+        rmt_del_encoder(s_rgb_enc);
+        s_rgb_enc = NULL;
+    }
+    gpio_reset_pin(RGB_PIN);
+    if (yield_to_button) {
+        ESP_LOGI(TAG, "RGB LED GPIO%d left for a button", RGB_PIN);
+        return;
+    }
+    gpio_set_direction(RGB_PIN, GPIO_MODE_OUTPUT);
+    gpio_set_level(RGB_PIN, 0);
+    ESP_LOGI(TAG, "RGB LED GPIO%d off (KIT_RGB_LED 0)", RGB_PIN);
+}
+
 static void rgb_init(void)
 {
+    const int yield = button_uses_pin(RGB_PIN);
     rmt_tx_channel_config_t ch = {
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .gpio_num = RGB_PIN,
@@ -43,6 +87,11 @@ static void rgb_init(void)
     };
     if (rmt_new_tx_channel(&ch, &s_rgb_ch) != ESP_OK) {
         ESP_LOGW(TAG, "RGB RMT channel fail");
+        s_rgb_ch = NULL;
+        if (yield) {
+            gpio_reset_pin(RGB_PIN);
+            ESP_LOGI(TAG, "RGB LED GPIO%d left for a button", RGB_PIN);
+        }
         return;
     }
     rmt_bytes_encoder_config_t bytes = {
@@ -52,24 +101,18 @@ static void rgb_init(void)
     };
     if (rmt_new_bytes_encoder(&bytes, &s_rgb_enc) != ESP_OK || rmt_enable(s_rgb_ch) != ESP_OK) {
         ESP_LOGW(TAG, "RGB encoder fail");
+        if (yield) {
+            rgb_release(1);
+        }
         return;
     }
     board_rgb_set(0, 0, 0);
-#if !KIT_RGB_LED
-    /* LED off for good: it keeps the last colour while powered (even across a reset),
-     * so send "black" once, then free the RMT channel and hold the data line low. */
-    rmt_disable(s_rgb_ch);
-    rmt_del_channel(s_rgb_ch);
-    rmt_del_encoder(s_rgb_enc);
-    s_rgb_ch = NULL;
-    s_rgb_enc = NULL;
-    gpio_reset_pin(RGB_PIN);
-    gpio_set_direction(RGB_PIN, GPIO_MODE_OUTPUT);
-    gpio_set_level(RGB_PIN, 0);
-    ESP_LOGI(TAG, "RGB LED GPIO%d off (KIT_RGB_LED 0)", RGB_PIN);
-#else
+    /* Black once, so a previous colour does not stay latched across reset. */
+    if (yield || !KIT_RGB_LED) {
+        rgb_release(yield);
+        return;
+    }
     ESP_LOGI(TAG, "RGB LED GPIO%d", RGB_PIN);
-#endif
 }
 #else
 void board_rgb_set(uint8_t r, uint8_t g, uint8_t b)
@@ -77,6 +120,11 @@ void board_rgb_set(uint8_t r, uint8_t g, uint8_t b)
     (void)r;
     (void)g;
     (void)b;
+}
+
+int board_rgb_yields_to_button(void)
+{
+    return 0;
 }
 static void rgb_init(void) {}
 #endif
