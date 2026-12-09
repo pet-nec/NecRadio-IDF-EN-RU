@@ -1,0 +1,440 @@
+/* Firmware update from a folder on the LAN.
+ *
+ * The .bin is either in a PC folder served over plain HTTP (tools/update_server) or on
+ * the internet over HTTPS, e.g. a GitHub release asset
+ * (https://github.com/<user>/<repo>/releases/latest/download/NecRadio-update.bin, which
+ * answers with a 302 to the asset host). The radio reads only the first bytes of the .bin (image header + esp_app_desc_t) every few minutes and
+ * compares its ELF SHA-256 with the running program. A different build = "update
+ * available"; the web page shows a banner and, on request, the radio downloads the file
+ * and installs it into the other OTA slot, then reboots. Settings are not touched.
+ *
+ * One worker task does both the checks and the install, so they never overlap. Its stack
+ * is in PSRAM (internal RAM is short while a stream plays); the install itself runs in a
+ * short-lived internal-stack task because flash writes switch the cache off. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "esp_app_desc.h"
+#include "esp_app_format.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
+#include "nvs.h"
+
+#include "app_cores.h"
+#include "netupd.h"
+#include "player.h"
+#include "wifi_sta.h"
+#include "nr_lang.h"
+
+static const char *TAG = "netupd";
+
+#define NU_NVS_NS "netupd"
+#define NU_NVS_URL "url"
+/* background check and "the open web page wants a fresher one": LAN folder often,
+ * internet (TLS handshake, GitHub) more rarely */
+#define NU_PERIOD_LAN_MS (3 * 60 * 1000)
+#define NU_PERIOD_NET_MS (30 * 60 * 1000)
+#define NU_STALE_LAN_MS (45 * 1000)
+#define NU_STALE_NET_MS (5 * 60 * 1000)
+#define NU_MAX_REDIRECTS 5
+#define NU_HEAD_LEN (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
+#define NU_BIT_CHECK 1u
+#define NU_BIT_INSTALL 2u
+
+typedef enum {
+    NU_IDLE = 0,
+    NU_CHECKING,
+    NU_DOWNLOADING,
+    NU_DONE,
+} nu_state_t;
+
+static TaskHandle_t s_task;
+static char s_url[256];
+static volatile nu_state_t s_state;
+static volatile int s_pct;
+static volatile int s_avail;
+static volatile int s_reach;        /* 1 = the last check got a valid image */
+static char s_ver[32];
+static char s_date[16];
+static char s_time[16];
+static char s_err[128];  /* Cyrillic messages take 2 bytes per letter */
+static volatile int64_t s_last_check_us;
+
+static int url_is_https(void)
+{
+    return strncasecmp(s_url, "https://", 8) == 0;
+}
+
+static void url_load(void)
+{
+    nvs_handle_t h;
+    s_url[0] = 0;
+    if (nvs_open(NU_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t n = sizeof(s_url);
+        if (nvs_get_str(h, NU_NVS_URL, s_url, &n) != ESP_OK) {
+            s_url[0] = 0;
+        }
+        nvs_close(h);
+    }
+}
+
+static esp_http_client_handle_t open_url(int64_t *len)
+{
+    esp_http_client_config_t cfg = {
+        .url = s_url,
+        .timeout_ms = 10000,
+        .buffer_size = 4096,     /* GitHub's redirect Location is a ~1 KB signed URL */
+        .buffer_size_tx = 3072,  /* ... and it goes into the next request line */
+        .user_agent = "NecRadio-updater",
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .keep_alive_enable = false,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) {
+        snprintf(s_err, sizeof(s_err), TR("нет памяти", "no memory"));
+        return NULL;
+    }
+    int64_t l = 0;
+    int st = 0;
+    int bad_redirect = 0;
+    for (int hop = 0;; hop++) {
+        esp_err_t e = esp_http_client_open(c, 0);
+        if (e != ESP_OK) {
+            snprintf(s_err, sizeof(s_err), TR("сервер недоступен (%s)", "server not reachable (%s)"), esp_err_to_name(e));
+            esp_http_client_cleanup(c);
+            return NULL;
+        }
+        l = esp_http_client_fetch_headers(c);
+        st = esp_http_client_get_status_code(c);
+        if ((st == 301 || st == 302 || st == 303 || st == 307 || st == 308) && hop < NU_MAX_REDIRECTS) {
+            /* streaming open() does not follow redirects by itself */
+            esp_http_client_flush_response(c, NULL);
+            if (esp_http_client_set_redirection(c) != ESP_OK) {
+                bad_redirect = 1;
+                break;
+            }
+            esp_http_client_close(c);
+            continue;
+        }
+        break;
+    }
+    if (st != 200) {
+        if (st == 404) {
+            snprintf(s_err, sizeof(s_err), TR("файл не найден (404)", "file not found (404)"));
+        } else if (bad_redirect) {
+            snprintf(s_err, sizeof(s_err), TR("неверное перенаправление (HTTP %d)", "bad redirect (HTTP %d)"), st);
+        } else {
+            snprintf(s_err, sizeof(s_err), "HTTP %d", st);
+        }
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+        return NULL;
+    }
+    if (len) {
+        *len = l;
+    }
+    return c;
+}
+
+static int read_full(esp_http_client_handle_t c, uint8_t *buf, int want)
+{
+    int got = 0;
+    while (got < want) {
+        int r = esp_http_client_read(c, (char *)buf + got, want - got);
+        if (r <= 0) {
+            break;
+        }
+        got += r;
+    }
+    return got;
+}
+
+/* image header (0xE9) + first segment header + app description with its magic word;
+ * the full-flash .bin starts with the bootloader and fails here, which is wanted */
+static const esp_app_desc_t *image_desc(const uint8_t *head, int n)
+{
+    if (n < (int)NU_HEAD_LEN || head[0] != ESP_IMAGE_HEADER_MAGIC) {
+        return NULL;
+    }
+    const esp_app_desc_t *d =
+        (const esp_app_desc_t *)(head + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t));
+    return d->magic_word == ESP_APP_DESC_MAGIC_WORD ? d : NULL;
+}
+
+static void do_check(void)
+{
+    s_last_check_us = esp_timer_get_time();
+    if (!s_url[0]) {
+        s_avail = 0;
+        s_reach = 0;
+        snprintf(s_err, sizeof(s_err), TR("не задан адрес обновления", "no update address set"));
+        return;
+    }
+    if (!wifi_sta_ready()) {
+        snprintf(s_err, sizeof(s_err), TR("WiFi не подключён", "WiFi not connected"));
+        return;
+    }
+    s_state = NU_CHECKING;
+    s_err[0] = 0;
+    esp_http_client_handle_t c = open_url(NULL);
+    if (!c) {
+        s_reach = 0;
+        s_avail = 0;
+        s_state = NU_IDLE;
+        return;
+    }
+    uint8_t head[NU_HEAD_LEN];
+    int n = read_full(c, head, (int)sizeof(head));
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    const esp_app_desc_t *d = image_desc(head, n);
+    if (!d) {
+        s_reach = 0;
+        s_avail = 0;
+        snprintf(s_err, sizeof(s_err), TR("это не файл обновления NecRadio (нужен NecRadio-update.bin)", "not a NecRadio update file (use NecRadio-update.bin)"));
+        s_state = NU_IDLE;
+        return;
+    }
+    const esp_app_desc_t *run = esp_app_get_description();
+    snprintf(s_ver, sizeof(s_ver), "%.31s", d->version);
+    snprintf(s_date, sizeof(s_date), "%.15s", d->date);
+    snprintf(s_time, sizeof(s_time), "%.15s", d->time);
+    s_reach = 1;
+    s_err[0] = 0;
+    int was = s_avail;
+    s_avail = memcmp(d->app_elf_sha256, run->app_elf_sha256, sizeof(run->app_elf_sha256)) != 0;
+    if (s_avail && !was) {
+        ESP_LOGI(TAG, "update available: v%s %s %s", s_ver, s_date, s_time);
+    }
+    s_state = NU_IDLE;
+}
+
+static void do_install(void)
+{
+    const esp_partition_t *dst = esp_ota_get_next_update_partition(NULL);
+    if (!dst) {
+        snprintf(s_err, sizeof(s_err), TR("нужны два OTA-раздела", "dual OTA partition required"));
+        s_state = NU_IDLE;  /* netupd_install() already showed "downloading" */
+        return;
+    }
+    s_state = NU_DOWNLOADING;
+    s_pct = 0;
+    s_err[0] = 0;
+    player_stop();
+    int64_t total = 0;
+    esp_http_client_handle_t c = open_url(&total);
+    if (!c) {
+        s_state = NU_IDLE;
+        return;
+    }
+    const int bufsz = 4096;
+    uint8_t *buf = malloc(bufsz);
+    esp_ota_handle_t ota = 0;
+    int ota_open = 0;
+    int64_t done = 0;
+    int ok = 0;
+    int n = 0;
+    esp_err_t e;
+    if (!buf) {
+        snprintf(s_err, sizeof(s_err), TR("нет памяти", "no memory"));
+        goto out;
+    }
+    n = read_full(c, buf, bufsz);
+    if (!image_desc(buf, n)) {
+        snprintf(s_err, sizeof(s_err), TR("это не файл обновления NecRadio", "not a NecRadio update file"));
+        goto out;
+    }
+    e = esp_ota_begin(dst, OTA_WITH_SEQUENTIAL_WRITES, &ota);
+    if (e != ESP_OK) {
+        snprintf(s_err, sizeof(s_err), TR("начало OTA: %s", "OTA begin: %s"), esp_err_to_name(e));
+        goto out;
+    }
+    ota_open = 1;
+    while (n > 0) {
+        if (esp_ota_write(ota, buf, (size_t)n) != ESP_OK) {
+            snprintf(s_err, sizeof(s_err), TR("ошибка записи OTA", "OTA write failed"));
+            goto out;
+        }
+        done += n;
+        if (total > 0) {
+            s_pct = (int)(done * 100 / total);
+        }
+        n = esp_http_client_read(c, (char *)buf, bufsz);
+        if (n < 0) {
+            snprintf(s_err, sizeof(s_err), TR("загрузка прервана", "download interrupted"));
+            goto out;
+        }
+    }
+    if (total > 0 && done != total) {
+        snprintf(s_err, sizeof(s_err), TR("загрузка неполная (%lld из %lld)", "download incomplete (%lld of %lld)"), (long long)done,
+                 (long long)total);
+        goto out;
+    }
+    ota_open = 0;
+    e = esp_ota_end(ota);
+    if (e != ESP_OK) {
+        snprintf(s_err, sizeof(s_err), TR("проверка образа не прошла: %s", "image check failed: %s"), esp_err_to_name(e));
+        goto out;
+    }
+    e = esp_ota_set_boot_partition(dst);
+    if (e != ESP_OK) {
+        snprintf(s_err, sizeof(s_err), TR("выбор загрузки: %s", "set boot: %s"), esp_err_to_name(e));
+        goto out;
+    }
+    ok = 1;
+out:
+    if (ota_open) {
+        esp_ota_abort(ota);
+    }
+    free(buf);
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    if (!ok) {
+        ESP_LOGW(TAG, "install failed: %s", s_err);
+        s_state = NU_IDLE;
+        return;
+    }
+    ESP_LOGI(TAG, "installed %lld bytes, rebooting", (long long)done);
+    s_pct = 100;
+    s_state = NU_DONE;
+    vTaskDelay(pdMS_TO_TICKS(2500));  /* the page polls once more and shows "rebooting" */
+    esp_restart();
+}
+
+static volatile bool s_inst_running;
+
+static void install_task(void *arg)
+{
+    (void)arg;
+    do_install();  /* reboots on success */
+    s_inst_running = false;
+    vTaskDelete(NULL);
+}
+
+/* esp_ota_begin/write erase and program flash with the cache off: a task whose stack is
+ * in PSRAM must not do that, so the install gets its own internal-RAM task. The worker
+ * waits for it, so a check never runs in the middle of an install. */
+static void run_install(void)
+{
+    s_inst_running = true;
+    if (xTaskCreatePinnedToCore(install_task, "netinst", 6144, NULL, NR_PRIO_UI, NULL, NR_CORE_NET) != pdPASS) {
+        s_inst_running = false;
+        snprintf(s_err, sizeof(s_err), TR("нет памяти", "no memory"));
+        s_state = NU_IDLE;
+        return;
+    }
+    while (s_inst_running) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
+static void netupd_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(20000));  /* let WiFi and the stream settle after boot */
+    uint32_t bits = NU_BIT_CHECK;
+    for (;;) {
+        if (bits & NU_BIT_INSTALL) {
+            run_install();
+        } else if (bits & NU_BIT_CHECK) {
+            do_check();
+        }
+        bits = 0;
+        int period = url_is_https() ? NU_PERIOD_NET_MS : NU_PERIOD_LAN_MS;
+        xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(period));
+        if (bits == 0) {
+            bits = NU_BIT_CHECK;  /* timeout: periodic check */
+        }
+    }
+}
+
+void netupd_start(void)
+{
+    if (s_task) {
+        return;
+    }
+    url_load();
+    /* HTTP(S) checks only (TLS buffers are in PSRAM too): 6 KB of internal RAM back */
+    if (xTaskCreatePinnedToCoreWithCaps(netupd_task, "netupd", 6144, NULL, NR_PRIO_UI, &s_task, NR_CORE_NET,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        xTaskCreatePinnedToCore(netupd_task, "netupd", 6144, NULL, NR_PRIO_UI, &s_task, NR_CORE_NET);
+    }
+}
+
+void netupd_check_now(void)
+{
+    if (s_task) {
+        xTaskNotify(s_task, NU_BIT_CHECK, eSetBits);
+    }
+}
+
+void netupd_set_url(const char *url)
+{
+    nvs_handle_t h;
+    snprintf(s_url, sizeof(s_url), "%s", url ? url : "");
+    if (nvs_open(NU_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, NU_NVS_URL, s_url);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    s_avail = 0;
+    s_reach = 0;
+    netupd_check_now();
+}
+
+bool netupd_install(void)
+{
+    if (!s_task || !s_avail || s_state == NU_DOWNLOADING || s_state == NU_DONE) {
+        return false;
+    }
+    s_state = NU_DOWNLOADING;  /* visible at once to the next poll */
+    s_pct = 0;
+    xTaskNotify(s_task, NU_BIT_INSTALL, eSetBits);
+    return true;
+}
+
+static void json_str(char *out, size_t n, const char *s)
+{
+    size_t o = 0;
+    for (; s && *s && o + 3 < n; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\') {
+            out[o++] = '\\';
+            out[o++] = (char)ch;
+        } else if (ch >= 0x20) {
+            out[o++] = (char)ch;
+        }
+    }
+    out[o] = 0;
+}
+
+void netupd_json(char *out, size_t n)
+{
+    int64_t now = esp_timer_get_time();
+    int stale = url_is_https() ? NU_STALE_NET_MS : NU_STALE_LAN_MS;
+    if (s_state == NU_IDLE && s_url[0] && now - s_last_check_us > (int64_t)stale * 1000) {
+        s_last_check_us = now;  /* one kick per stale period, however many tabs poll */
+        netupd_check_now();
+    }
+    static const char *const k_state[] = {"idle", "checking", "downloading", "done"};
+    const esp_app_desc_t *run = esp_app_get_description();
+    char url[320], err[180];
+    json_str(url, sizeof(url), s_url);
+    json_str(err, sizeof(err), s_err);
+    snprintf(out, n,
+             "{\"url\":\"%s\",\"state\":\"%s\",\"pct\":%d,\"avail\":%s,\"reach\":%s,"
+             "\"ver\":\"%s\",\"date\":\"%s\",\"time\":\"%s\","
+             "\"cur_ver\":\"%.31s\",\"cur_date\":\"%.15s\",\"cur_time\":\"%.15s\",\"err\":\"%s\"}",
+             url, k_state[s_state], s_pct, s_avail ? "true" : "false", s_reach ? "true" : "false",
+             s_ver, s_date, s_time, run->version, run->date, run->time, err);
+}

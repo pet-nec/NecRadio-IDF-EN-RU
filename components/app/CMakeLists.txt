@@ -1,0 +1,1 @@
+idf_component_register(SRCS "app.c" INCLUDE_DIRS "include" REQUIRES board display player stations storage settings encoder touch ui web logo clock weather mqttlink btlink fm dlna hwextra nvs_flash esp_event esp_netif)

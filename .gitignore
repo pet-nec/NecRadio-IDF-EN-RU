@@ -1,0 +1,16 @@
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+.vscode/settings.json
+*.pyc
+__pycache__/
+pre-parity-*.bin
+
+# not for the repository
+/NecRadio-IDF-EN-RU/
+/bin/
+*.mp3
+*.log
+*.wav

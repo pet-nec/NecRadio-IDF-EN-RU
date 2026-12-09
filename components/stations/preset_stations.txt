@@ -1,0 +1,66 @@
+# 1. название станции
+# 2. URL потока
+# 3. URL логотипа (пусто, если нет)
+РадиоДорога
+https://listen6.myradio24.com/2253
+https://doroga.fm/assets/img/basic/logo_65.png
+
+Дорожное Радио
+http://dorognoe.hostingradio.ru:8000/radio
+https://top-radio.ru/assets/image/radio/180/dorojnoe.png
+
+РАДИО РОДНЫХ ДОРОГ
+https://stream1.radiord.ru:8000/live128.aac
+https://radiord.ru/upload/CAllcorp2/e76/alc21kxqz6ia2uajlnan52brjxw5qlio.png
+
+Ретро ФМ
+http://retroserver.streamr.ru:8043/retro256.mp3
+https://retrofm.ru/_nuxt/logo.CcDe0IHs.png
+
+Русское радио
+http://rusradio.hostingradio.ru:80/rusradio96.aacp
+https://rusradio.ru/icon.png
+
+Шансон
+https://chanson.hostingradio.ru:8041/chanson256.mp3
+https://radioshanson.ru/images/logo-last.png
+
+Radio Noroc
+https://stream.noroc.tv/radionoroc_128
+https://www.radionoroc.md/wp-content/uploads/2024/08/logo.png
+
+Radio Plai
+http://stream.radioplai.md:8000/live
+https://www.radioplai.md/logo-radio-plai.png
+
+«Супердискотека 90-х»
+https://radiorecord.hostingradio.ru/sd9096.aacp
+https://www.radiorecord.fm/player2/butlogo/rr2.gif
+
+«На шашлыки!»
+https://radiorecord.hostingradio.ru/nashashlyki96.aacp
+https://www.radiorecord.fm/player2/butlogo/nashashlyki.gif
+
+ «Рок»
+https://radiorecord.hostingradio.ru/rock96.aacp
+https://www.radiorecord.fm/player2/butlogo/rock.gif
+
+«Гоп ФМ»
+https://radiorecord.hostingradio.ru/gop96.aacp
+https://www.radiorecord.fm/player2/butlogo/gop.gif
+
+«Большие хиты»
+https://radiorecord.hostingradio.ru/bighits96.aacp
+https://www.radiorecord.fm/player2/butlogo/rr.gif
+
+«Record 80-х»
+https://radiorecord.hostingradio.ru/198096.aacp
+https://www.radiorecord.fm/player2/butlogo/1980.gif
+
+«Симфония FM»
+https://radiorecord.hostingradio.ru/symph96.aacp
+https://www.radiorecord.fm/player2/butlogo/symph.gif
+
+Наше Радио
+https://nashe1.hostingradio.ru:80/nashe-128.mp3
+https://www.nashe.ru/favicons/apple-touch-icon.png

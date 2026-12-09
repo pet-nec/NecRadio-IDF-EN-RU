@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NecRadio — подключения</title>
+<style>
+  :root { --bg:#1a1008; --card:#2a1a10; --ink:#f4e6d0; --muted:#c4a070; --acc:#ff8c00; --gnd:#8a8a8a; --v:#33cc66; --fm:#6ea8fe; --enc:#e8c44a; --bt:#c084fc; --dac:#5eead4; --usb:#38bdf8; --ir:#fa4; --sd:#7dd3fc; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Segoe UI, Arial, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:28px 20px 8px; max-width:1040px; margin:0 auto; }
+  h1 { margin:0 0 8px; color:var(--acc); font-size:28px; }
+  h2 { margin:32px 0 8px; color:var(--acc); font-size:22px; }
+  h3 { margin:22px 0 8px; color:var(--dac); font-size:18px; }
+  p, li { color:var(--ink); line-height:1.45; }
+  .muted { color:var(--muted); }
+  nav { display:flex; gap:12px; flex-wrap:wrap; margin:16px 0 8px; }
+  nav a { color:#000; background:var(--acc); text-decoration:none; padding:8px 14px; border-radius:6px; font-weight:700; }
+  section { max-width:1040px; margin:0 auto; padding:8px 20px 40px; }
+  .note { background:var(--card); border-left:4px solid var(--acc); padding:12px 16px; border-radius:0 8px 8px 0; margin:12px 0 20px; }
+  svg { width:100%; height:auto; background:var(--card); border-radius:12px; }
+  table { width:100%; border-collapse:collapse; margin:16px 0 28px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid #4a3020; vertical-align:top; }
+  th { color:var(--acc); }
+  .pin { font-family: Consolas, monospace; font-weight:700; color:var(--acc); }
+  footer { max-width:1040px; margin:0 auto; padding:0 20px 40px; color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NecRadio — подключения</h1>
+  <p class="muted">NecRadio-IDF-USB. Питание модулей 3.3 В. Общий GND обязателен. Пины JC3248 и DevKit разные. Пины можно сменить в прошивальщике, кроме экрана и динамика на JC3248.</p>
+  <nav>
+    <a href="#jc">JC3248W535C / EN</a>
+    <a href="#dk">ESP32-S3 DevKit</a>
+    <a href="#usb">USB-флешка</a>
+    <a href="Энкодер.html">Энкодер</a>
+  </nav>
+</header>
+
+<section id="jc">
+  <h2>1. JC3248W535C / EN — как в этой прошивке</h2>
+  <p>Экран AXS15231B QSPI и динамик NS4168 уже на плате. Их ноги не дублировать снаружи.</p>
+  <div class="note">Два I2S. Динамик на плате: <b>BCLK 42, LRC 2, DOUT 41</b>. Внешний ЦАП (если включён в прошивальщике): <b>BCLK 9, LRC 46, DOUT 14</b>. Не 43 / 9 / 14. GPIO46 на ESP32-S3 — нормальный выход (strapping: на сбросе не тянуть в 1). Bluetooth и ЦАП делят 9 / 46 / 14: пока играет радио, компаньон держит эти ноги в Hi-Z. На плате компаньона <b>GPIO 9 и GPIO 46 не использовать</b>.</div>
+
+  <h3>Уже на плате — не паять</h3>
+  <table>
+    <tr><th>Что</th><th>GPIO</th></tr>
+    <tr><td>Экран QSPI AXS15231B 320×480, в прошивке повёрнут на 480×320</td><td class="pin">CS 45, CLK 47, D0 21, D1 48, D2 40, D3 39</td></tr>
+    <tr><td>Тач AXS, I2C (не XPT2046)</td><td class="pin">SDA 4, SCL 8, INT 3</td></tr>
+    <tr><td>Подсветка</td><td class="pin">GPIO 1</td></tr>
+    <tr><td>Динамик NS4168</td><td class="pin">BCLK 42, LRC 2, DOUT 41</td></tr>
+    <tr><td>SD на плате</td><td class="pin">CS 10, MOSI 11, MISO 13, SCK 12</td></tr>
+  </table>
+
+  <h3>Снаружи: FM, энкодер, BT, ЦАП, ИК</h3>
+  <svg viewBox="0 0 1040 700" role="img" aria-label="Схема JC3248: FM, энкодер, Bluetooth, ЦАП, ИК">
+    <rect x="40" y="30" width="280" height="640" rx="16" fill="#1a1008" stroke="#ff8c00" stroke-width="2"/>
+    <text x="180" y="62" text-anchor="middle" fill="#ff8c00" font-size="20" font-weight="700">JC3248W535EN</text>
+    <text x="180" y="86" text-anchor="middle" fill="#c4a070" font-size="13">ESP32-S3  экран и динамик на плате</text>
+
+    <text x="58" y="128" fill="#33cc66" font-size="14">3V3</text>
+    <text x="58" y="154" fill="#8a8a8a" font-size="14">GND</text>
+    <text x="58" y="198" fill="#6ea8fe" font-size="14">15  FM SDA</text>
+    <text x="58" y="224" fill="#6ea8fe" font-size="14">16  FM SCL</text>
+    <text x="58" y="272" fill="#e8c44a" font-size="14">5   ENC A / CLK</text>
+    <text x="58" y="298" fill="#e8c44a" font-size="14">6   ENC B / DT</text>
+    <text x="58" y="324" fill="#e8c44a" font-size="14">7   ENC SW</text>
+    <text x="58" y="372" fill="#c084fc" font-size="14">17  UART TX → BT RX0</text>
+    <text x="58" y="398" fill="#c084fc" font-size="14">18  UART RX ← BT TX0</text>
+    <text x="58" y="450" fill="#5eead4" font-size="14">9   DAC BCLK</text>
+    <text x="58" y="476" fill="#5eead4" font-size="14">46  DAC LRC</text>
+    <text x="58" y="502" fill="#5eead4" font-size="14">14  DAC DOUT</text>
+    <text x="58" y="548" fill="#fa4" font-size="14">44  IR (P1 RX)</text>
+    <text x="58" y="590" fill="#c4a070" font-size="13">динамик 42 / 2 / 41 — не трогать</text>
+    <text x="58" y="614" fill="#c4a070" font-size="13">GPIO43 (P1 TX) свободен</text>
+    <text x="58" y="638" fill="#c4a070" font-size="13">не вешать на компаньон 9 и 46</text>
+
+    <rect x="400" y="110" width="220" height="110" rx="10" fill="#142033" stroke="#6ea8fe" stroke-width="2"/>
+    <text x="510" y="138" text-anchor="middle" fill="#6ea8fe" font-size="16" font-weight="700">FM RDA5807</text>
+    <text x="420" y="166" fill="#f4e6d0" font-size="13">SDA ← 15</text>
+    <text x="420" y="186" fill="#f4e6d0" font-size="13">SCL ← 16</text>
+    <text x="420" y="206" fill="#33cc66" font-size="13">VCC 3.3V   GND</text>
+    <line x1="320" y1="192" x2="400" y2="166" stroke="#6ea8fe" stroke-width="2"/>
+    <line x1="320" y1="218" x2="400" y2="186" stroke="#6ea8fe" stroke-width="2"/>
+
+    <rect x="400" y="250" width="220" height="130" rx="10" fill="#2a2408" stroke="#e8c44a" stroke-width="2"/>
+    <text x="510" y="278" text-anchor="middle" fill="#e8c44a" font-size="16" font-weight="700">Энкодер KY-040</text>
+    <text x="420" y="306" fill="#f4e6d0" font-size="13">CLK ← 5</text>
+    <text x="420" y="326" fill="#f4e6d0" font-size="13">DT  ← 6</text>
+    <text x="420" y="346" fill="#f4e6d0" font-size="13">SW  ← 7</text>
+    <text x="420" y="366" fill="#33cc66" font-size="13">+  3.3V    GND</text>
+    <line x1="320" y1="266" x2="400" y2="300" stroke="#e8c44a" stroke-width="2"/>
+    <line x1="320" y1="292" x2="400" y2="320" stroke="#e8c44a" stroke-width="2"/>
+    <line x1="320" y1="318" x2="400" y2="340" stroke="#e8c44a" stroke-width="2"/>
+
+    <rect x="680" y="170" width="320" height="190" rx="10" fill="#24142f" stroke="#c084fc" stroke-width="2"/>
+    <text x="840" y="200" text-anchor="middle" fill="#c084fc" font-size="16" font-weight="700">Bluetooth компаньон</text>
+    <text x="840" y="222" text-anchor="middle" fill="#c4a070" font-size="12">ESP32-WROOM-32  не S3</text>
+    <text x="700" y="252" fill="#f4e6d0" font-size="13">RX0 GPIO3  ←  S3 17 TX</text>
+    <text x="700" y="276" fill="#f4e6d0" font-size="13">TX0 GPIO1  →  S3 18 RX</text>
+    <text x="700" y="300" fill="#33cc66" font-size="13">3.3V и GND общие</text>
+    <text x="700" y="326" fill="#c4a070" font-size="12">Перед прошивкой компаньона</text>
+    <text x="700" y="344" fill="#c4a070" font-size="12">отключи RX0 и TX0</text>
+    <line x1="320" y1="366" x2="680" y2="248" stroke="#c084fc" stroke-width="2"/>
+    <line x1="320" y1="392" x2="680" y2="272" stroke="#c084fc" stroke-width="2"/>
+
+    <rect x="400" y="430" width="280" height="160" rx="10" fill="#082824" stroke="#5eead4" stroke-width="2"/>
+    <text x="540" y="458" text-anchor="middle" fill="#5eead4" font-size="16" font-weight="700">Внешний ЦАП PCM5102</text>
+    <text x="420" y="486" fill="#f4e6d0" font-size="13">BCK  ← 9</text>
+    <text x="420" y="506" fill="#f4e6d0" font-size="13">LCK  ← 46</text>
+    <text x="420" y="526" fill="#f4e6d0" font-size="13">DIN  ← 14</text>
+    <text x="420" y="548" fill="#33cc66" font-size="13">VIN 3.3–5V   GND</text>
+    <text x="420" y="568" fill="#c4a070" font-size="12">SCK модуля на GND</text>
+    <line x1="320" y1="444" x2="400" y2="480" stroke="#5eead4" stroke-width="2"/>
+    <line x1="320" y1="470" x2="400" y2="500" stroke="#5eead4" stroke-width="2"/>
+    <line x1="320" y1="496" x2="400" y2="520" stroke="#5eead4" stroke-width="2"/>
+
+    <rect x="720" y="430" width="280" height="120" rx="10" fill="#2a1408" stroke="#fa4" stroke-width="2"/>
+    <text x="860" y="460" text-anchor="middle" fill="#fa4" font-size="16" font-weight="700">ИК VS1838</text>
+    <text x="740" y="490" fill="#f4e6d0" font-size="13">OUT ← 44 (P1 RX)</text>
+    <text x="740" y="514" fill="#33cc66" font-size="13">VCC 3.3V   GND</text>
+    <line x1="320" y1="542" x2="720" y2="486" stroke="#fa4" stroke-width="2"/>
+  </svg>
+
+  <table>
+    <tr><th>Модуль</th><th>Нога модуля</th><th>GPIO JC3248 сейчас</th></tr>
+    <tr><td>FM RDA5807</td><td>SDA / SCL / VCC / GND</td><td class="pin">15 / 16 / 3V3 / GND</td></tr>
+    <tr><td>Энкодер KY-040</td><td>CLK / DT / SW / + / GND</td><td class="pin">5 / 6 / 7 / 3V3 / GND</td></tr>
+    <tr><td>Bluetooth ESP32-WROOM-32</td><td>RX0 GPIO3 / TX0 GPIO1 / GND</td><td class="pin">17 TX / 18 RX / GND</td></tr>
+    <tr><td>Внешний ЦАП PCM5102</td><td>BCK / LCK / DIN / SCK модуля</td><td class="pin">9 / 46 / 14 / GND</td></tr>
+    <tr><td>ИК VS1838</td><td>OUT / VCC / GND</td><td class="pin">44 (P1 RX) / 3.3V / GND</td></tr>
+    <tr><td>Динамик NS4168</td><td>уже распаян</td><td class="pin">42 / 2 / 41 — не трогать</td></tr>
+    <tr><td>SD на плате</td><td>CS / MOSI / MISO / SCK</td><td class="pin">10 / 11 / 13 / 12</td></tr>
+    <tr><td>USB-флешка (Host)</td><td>D− / D+ / GND / 5V флешки</td><td class="pin">GPIO19 / GPIO20 / GND / свой 5 В</td></tr>
+  </table>
+  <p class="muted">Прошивальщик: внешний ЦАП «Да» = KIT_EXT_DAC, звук на 9/46/14. «Нет» = только динамик 42/2/41. ИК на GPIO44. USB Host включён в этой сборке.</p>
+</section>
+
+<section id="dk">
+  <h2>2. ESP32-S3 DevKit</h2>
+  <p>Экрана на плате нет. ЦАП один: BCK 41, LCK 42, DIN 40. Дисплей, тач XPT2046 и SD — одна SPI: MOSI 11, MISO 13, SCK 12, разные CS. Пины ниже — дефолт, прошивальщик может переписать <span class="pin">kit_config.h</span>.</p>
+  <div class="note">GPIO 15 — CS карты SD, не FM. FM на 2 и 21. GPIO 9 — DC дисплея, не LRC цапа. LED дисплея на GPIO 1, не сажай его на 5 В. Тач в прошивальщике: T_CS 7, T_IRQ 3; если T_CS = −1, тача нет.</div>
+
+  <svg viewBox="0 0 980 640" role="img" aria-label="Схема DevKit: FM, энкодер, Bluetooth, ЦАП">
+    <rect x="40" y="40" width="260" height="560" rx="16" fill="#1a1008" stroke="#ff8c00" stroke-width="2"/>
+    <text x="170" y="78" text-anchor="middle" fill="#ff8c00" font-size="20" font-weight="700">S3 DevKit</text>
+    <text x="170" y="102" text-anchor="middle" fill="#c4a070" font-size="13">ESP32-S3-WROOM-1</text>
+
+    <text x="58" y="150" fill="#33cc66" font-size="14">3V3</text>
+    <text x="58" y="180" fill="#8a8a8a" font-size="14">GND</text>
+    <text x="58" y="230" fill="#6ea8fe" font-size="14">2   FM SDA</text>
+    <text x="58" y="260" fill="#6ea8fe" font-size="14">21  FM SCL</text>
+    <text x="58" y="320" fill="#e8c44a" font-size="14">4   ENC A / CLK</text>
+    <text x="58" y="350" fill="#e8c44a" font-size="14">5   ENC B / DT</text>
+    <text x="58" y="380" fill="#e8c44a" font-size="14">6   ENC SW</text>
+    <text x="58" y="440" fill="#c084fc" font-size="14">17  UART TX</text>
+    <text x="58" y="470" fill="#c084fc" font-size="14">18  UART RX</text>
+    <text x="58" y="530" fill="#5eead4" font-size="14">41  DAC BCK</text>
+    <text x="58" y="560" fill="#5eead4" font-size="14">42  DAC LCK</text>
+    <text x="58" y="590" fill="#5eead4" font-size="14">40  DAC DIN</text>
+
+    <rect x="430" y="120" width="200" height="110" rx="10" fill="#142033" stroke="#6ea8fe" stroke-width="2"/>
+    <text x="530" y="148" text-anchor="middle" fill="#6ea8fe" font-size="16" font-weight="700">FM RDA5807</text>
+    <text x="450" y="176" fill="#f4e6d0" font-size="13">SDA ← 2</text>
+    <text x="450" y="196" fill="#f4e6d0" font-size="13">SCL ← 21</text>
+    <text x="450" y="216" fill="#33cc66" font-size="13">VCC 3.3V   GND</text>
+    <line x1="300" y1="224" x2="430" y2="176" stroke="#6ea8fe" stroke-width="2"/>
+    <line x1="300" y1="254" x2="430" y2="196" stroke="#6ea8fe" stroke-width="2"/>
+
+    <rect x="430" y="270" width="200" height="130" rx="10" fill="#2a2408" stroke="#e8c44a" stroke-width="2"/>
+    <text x="530" y="298" text-anchor="middle" fill="#e8c44a" font-size="16" font-weight="700">Энкодер KY-040</text>
+    <text x="450" y="326" fill="#f4e6d0" font-size="13">CLK ← 4</text>
+    <text x="450" y="346" fill="#f4e6d0" font-size="13">DT  ← 5</text>
+    <text x="450" y="366" fill="#f4e6d0" font-size="13">SW  ← 6</text>
+    <text x="450" y="386" fill="#33cc66" font-size="13">+  3.3V    GND</text>
+    <line x1="300" y1="314" x2="430" y2="320" stroke="#e8c44a" stroke-width="2"/>
+    <line x1="300" y1="344" x2="430" y2="340" stroke="#e8c44a" stroke-width="2"/>
+    <line x1="300" y1="374" x2="430" y2="360" stroke="#e8c44a" stroke-width="2"/>
+
+    <rect x="700" y="200" width="240" height="180" rx="10" fill="#24142f" stroke="#c084fc" stroke-width="2"/>
+    <text x="820" y="228" text-anchor="middle" fill="#c084fc" font-size="16" font-weight="700">Bluetooth</text>
+    <text x="820" y="250" text-anchor="middle" fill="#c4a070" font-size="12">ESP32-WROOM-32  не S3</text>
+    <text x="720" y="280" fill="#f4e6d0" font-size="13">RX0 GPIO3  ←  S3 17 TX</text>
+    <text x="720" y="304" fill="#f4e6d0" font-size="13">TX0 GPIO1  →  S3 18 RX</text>
+    <text x="720" y="328" fill="#33cc66" font-size="13">3.3V и GND общие</text>
+    <text x="720" y="360" fill="#c4a070" font-size="12">Перед прошивкой компаньона</text>
+    <text x="720" y="378" fill="#c4a070" font-size="12">отключи RX0 и TX0</text>
+    <line x1="300" y1="434" x2="700" y2="276" stroke="#c084fc" stroke-width="2"/>
+    <line x1="300" y1="464" x2="700" y2="300" stroke="#c084fc" stroke-width="2"/>
+
+    <rect x="430" y="470" width="280" height="140" rx="10" fill="#082824" stroke="#5eead4" stroke-width="2"/>
+    <text x="570" y="498" text-anchor="middle" fill="#5eead4" font-size="16" font-weight="700">ЦАП PCM5102</text>
+    <text x="450" y="526" fill="#f4e6d0" font-size="13">BCK  ← 41</text>
+    <text x="450" y="546" fill="#f4e6d0" font-size="13">LCK  ← 42</text>
+    <text x="450" y="566" fill="#f4e6d0" font-size="13">DIN  ← 40</text>
+    <text x="450" y="586" fill="#33cc66" font-size="13">VIN 3.3–5V   GND   SCK модуля на GND</text>
+    <line x1="300" y1="524" x2="430" y2="520" stroke="#5eead4" stroke-width="2"/>
+    <line x1="300" y1="554" x2="430" y2="540" stroke="#5eead4" stroke-width="2"/>
+    <line x1="300" y1="584" x2="430" y2="560" stroke="#5eead4" stroke-width="2"/>
+  </svg>
+
+  <table>
+    <tr><th>Модуль</th><th>Нога модуля</th><th>GPIO DevKit (дефолт)</th></tr>
+    <tr><td>FM RDA5807</td><td>SDA / SCL / VCC / GND</td><td class="pin">2 / 21 / 3V3 / GND</td></tr>
+    <tr><td>Энкодер</td><td>CLK / DT / SW / + / GND</td><td class="pin">4 / 5 / 6 / 3V3 / GND</td></tr>
+    <tr><td>Bluetooth ESP32-WROOM-32</td><td>RX0 GPIO3 / TX0 GPIO1 / GND</td><td class="pin">17 TX / 18 RX / GND</td></tr>
+    <tr><td>ЦАП PCM5102</td><td>BCK / LCK / DIN / SCK модуля</td><td class="pin">41 / 42 / 40 / GND</td></tr>
+    <tr><td>Дисплей SPI</td><td>CS / RST / DC / MOSI / SCK / MISO / LED</td><td class="pin">10 / 8 / 9 / 11 / 12 / 13 / 1</td></tr>
+    <tr><td>Тач XPT2046</td><td>T_CS / T_IRQ / T_CLK / T_DIN / T_DO</td><td class="pin">7 / 3 / 12 / 11 / 13</td></tr>
+    <tr><td>SD</td><td>CS / MOSI / MISO / SCK</td><td class="pin">15 / 11 / 13 / 12</td></tr>
+    <tr><td>ИК VS1838</td><td>OUT</td><td class="pin">в прошивальщике, дефолт GPIO14</td></tr>
+    <tr><td>USB-флешка (Host)</td><td>D− / D+ / GND / 5V флешки</td><td class="pin">GPIO19 / GPIO20 / GND / свой 5 В</td></tr>
+  </table>
+
+  <h2>DevKit — дисплей и SD</h2>
+  <p>Общая шина SPI. У каждого устройства свой CS. Питание экрана 3.3 В. MOSI/MISO/SCK тача можно мостиком с дисплея.</p>
+
+  <svg viewBox="0 0 980 620" role="img" aria-label="Схема DevKit: дисплей, тач и SD">
+    <rect x="40" y="30" width="280" height="560" rx="16" fill="#1a1008" stroke="#ff8c00" stroke-width="2"/>
+    <text x="180" y="68" text-anchor="middle" fill="#ff8c00" font-size="20" font-weight="700">S3 DevKit SPI</text>
+    <text x="180" y="92" text-anchor="middle" fill="#c4a070" font-size="13">MOSI 11  MISO 13  SCK 12</text>
+    <text x="58" y="140" fill="#33cc66" font-size="14">3V3</text>
+    <text x="58" y="168" fill="#8a8a8a" font-size="14">GND</text>
+    <text x="58" y="210" fill="#ffa04a" font-size="14">1   BL / LED</text>
+    <text x="58" y="240" fill="#ffa04a" font-size="14">8   TFT RST</text>
+    <text x="58" y="270" fill="#ffa04a" font-size="14">9   TFT DC</text>
+    <text x="58" y="300" fill="#ffa04a" font-size="14">10  TFT CS</text>
+    <text x="58" y="330" fill="#ffa04a" font-size="14">11  MOSI</text>
+    <text x="58" y="360" fill="#ffa04a" font-size="14">12  SCK</text>
+    <text x="58" y="390" fill="#ffa04a" font-size="14">13  MISO</text>
+    <text x="58" y="440" fill="#f0a0c0" font-size="14">7   T_CS</text>
+    <text x="58" y="470" fill="#f0a0c0" font-size="14">3   T_IRQ</text>
+    <text x="58" y="530" fill="#7dd3fc" font-size="14">15  SD CS</text>
+
+    <rect x="420" y="40" width="520" height="280" rx="10" fill="#2a1808" stroke="#ffa04a" stroke-width="2"/>
+    <text x="680" y="72" text-anchor="middle" fill="#ffa04a" font-size="18" font-weight="700">Дисплей SPI  +  тач XPT2046</text>
+    <text x="440" y="104" fill="#f4e6d0" font-size="14">VCC 3.3V     GND</text>
+    <text x="440" y="128" fill="#f4e6d0" font-size="14">CS   ← 10</text>
+    <text x="440" y="152" fill="#f4e6d0" font-size="14">RST  ← 8</text>
+    <text x="440" y="176" fill="#f4e6d0" font-size="14">DC   ← 9</text>
+    <text x="440" y="200" fill="#f4e6d0" font-size="14">SDI / MOSI ← 11</text>
+    <text x="440" y="224" fill="#f4e6d0" font-size="14">SCK  ← 12</text>
+    <text x="440" y="248" fill="#f4e6d0" font-size="14">SDO / MISO ← 13</text>
+    <text x="440" y="272" fill="#f4e6d0" font-size="14">LED  ← 1</text>
+    <text x="700" y="128" fill="#f0a0c0" font-size="14">T_CS  ← 7</text>
+    <text x="700" y="152" fill="#f0a0c0" font-size="14">T_IRQ ← 3</text>
+    <text x="700" y="176" fill="#f0a0c0" font-size="14">T_CLK ← 12  (тот же SCK)</text>
+    <text x="700" y="200" fill="#f0a0c0" font-size="14">T_DIN ← 11  (тот же MOSI)</text>
+    <text x="700" y="224" fill="#f0a0c0" font-size="14">T_DO  ← 13  (тот же MISO)</text>
+    <line x1="320" y1="204" x2="420" y2="120" stroke="#ffa04a" stroke-width="2"/>
+    <line x1="320" y1="234" x2="420" y2="146" stroke="#ffa04a" stroke-width="2"/>
+    <line x1="320" y1="264" x2="420" y2="170" stroke="#ffa04a" stroke-width="2"/>
+    <line x1="320" y1="294" x2="420" y2="122" stroke="#ffa04a" stroke-width="2"/>
+    <line x1="320" y1="324" x2="420" y2="194" stroke="#ffa04a" stroke-width="2"/>
+    <line x1="320" y1="354" x2="420" y2="218" stroke="#ffa04a" stroke-width="2"/>
+    <line x1="320" y1="384" x2="420" y2="242" stroke="#ffa04a" stroke-width="2"/>
+    <line x1="320" y1="434" x2="700" y2="122" stroke="#f0a0c0" stroke-width="2"/>
+    <line x1="320" y1="464" x2="700" y2="146" stroke="#f0a0c0" stroke-width="2"/>
+
+    <rect x="420" y="360" width="320" height="200" rx="10" fill="#082030" stroke="#7dd3fc" stroke-width="2"/>
+    <text x="580" y="392" text-anchor="middle" fill="#7dd3fc" font-size="18" font-weight="700">SD-карта</text>
+    <text x="440" y="424" fill="#f4e6d0" font-size="14">CS   ← 15</text>
+    <text x="440" y="448" fill="#f4e6d0" font-size="14">MOSI ← 11</text>
+    <text x="440" y="472" fill="#f4e6d0" font-size="14">MISO ← 13</text>
+    <text x="440" y="496" fill="#f4e6d0" font-size="14">SCK  ← 12</text>
+    <text x="440" y="528" fill="#33cc66" font-size="14">3.3V и GND   не 5 В</text>
+    <line x1="320" y1="524" x2="420" y2="418" stroke="#7dd3fc" stroke-width="2"/>
+    <line x1="320" y1="324" x2="420" y2="442" stroke="#7dd3fc" stroke-width="2"/>
+    <line x1="320" y1="384" x2="420" y2="466" stroke="#7dd3fc" stroke-width="2"/>
+    <line x1="320" y1="354" x2="420" y2="490" stroke="#7dd3fc" stroke-width="2"/>
+
+    <text x="760" y="430" fill="#c4a070" font-size="13">Одна SPI на троих.</text>
+    <text x="760" y="452" fill="#c4a070" font-size="13">Экран CS=10, тач CS=7,</text>
+    <text x="760" y="474" fill="#c4a070" font-size="13">SD CS=15. Одновременно</text>
+    <text x="760" y="496" fill="#c4a070" font-size="13">активен только один CS.</text>
+  </svg>
+</section>
+
+<section id="usb">
+  <h2>3. USB-флешка</h2>
+  <p>Host на внутреннем PHY ESP32-S3. Пины не выбираются: <span class="pin">D− GPIO19</span>, <span class="pin">D+ GPIO20</span>.</p>
+  <div class="note">Сначала прошить с ПК. Потом кабель ПК снять. Плату питать 5 В отдельно. Флешку — своим 5 В. Земля общая. FAT32, папка <b>music</b> в корне. Музыка на вкладке SD-USB.</div>
+
+  <h2>JC3248 — P1 / USB-C</h2>
+  <p>P1 и USB-C — одни D+ D−. Для флешки с P1 брать только D−, D+ и GND. 5 В с P1 на флешку не сажать: Host 5 В не выдаёт. P1 RX = GPIO44 — ИК. P1 TX = GPIO43 — сейчас свободен (ЦАП больше не на 43).</p>
+  <div class="note">С USB Host обычный COM JC3248 (USB-JTAG) пропадает. Прошивка: BOOT+RST или UART. Вернуть Device-режим — прошить без USB Host.</div>
+
+  <svg viewBox="0 0 980 420" role="img" aria-label="USB-флешка на JC3248">
+    <rect x="40" y="40" width="280" height="340" rx="16" fill="#1a1008" stroke="#ff8c00" stroke-width="2"/>
+    <text x="180" y="78" text-anchor="middle" fill="#ff8c00" font-size="20" font-weight="700">JC3248  P1 / USB-C</text>
+    <text x="180" y="104" text-anchor="middle" fill="#c4a070" font-size="13">внутренний PHY</text>
+    <text x="58" y="160" fill="#38bdf8" font-size="16">GPIO19  D−</text>
+    <text x="58" y="200" fill="#38bdf8" font-size="16">GPIO20  D+</text>
+    <text x="58" y="250" fill="#8a8a8a" font-size="16">GND</text>
+    <text x="58" y="310" fill="#c4a070" font-size="14">5V платы — не на флешку</text>
+    <text x="58" y="336" fill="#c4a070" font-size="14">плата своим 5 В отдельно</text>
+
+    <rect x="460" y="80" width="480" height="260" rx="12" fill="#082030" stroke="#38bdf8" stroke-width="2"/>
+    <text x="700" y="118" text-anchor="middle" fill="#38bdf8" font-size="20" font-weight="700">USB-флешка</text>
+    <text x="490" y="160" fill="#f4e6d0" font-size="16">D−  ←  GPIO19  (P1 D− / USB-C)</text>
+    <text x="490" y="196" fill="#f4e6d0" font-size="16">D+  ←  GPIO20  (P1 D+ / USB-C)</text>
+    <text x="490" y="232" fill="#8a8a8a" font-size="16">GND общий с платой</text>
+    <text x="490" y="276" fill="#33cc66" font-size="16">5 V флешки — свой БП, не с P1</text>
+    <text x="490" y="312" fill="#c4a070" font-size="14">FAT32, папка music в корне</text>
+    <line x1="320" y1="154" x2="460" y2="154" stroke="#38bdf8" stroke-width="3"/>
+    <line x1="320" y1="194" x2="460" y2="190" stroke="#38bdf8" stroke-width="3"/>
+    <line x1="320" y1="244" x2="460" y2="226" stroke="#8a8a8a" stroke-width="3"/>
+  </svg>
+
+  <table>
+    <tr><th>Сигнал</th><th>Флешка</th><th>JC3248</th></tr>
+    <tr><td>D−</td><td>USB D−</td><td class="pin">GPIO19 = P1 D− = USB-C D−</td></tr>
+    <tr><td>D+</td><td>USB D+</td><td class="pin">GPIO20 = P1 D+ = USB-C D+</td></tr>
+    <tr><td>GND</td><td>GND</td><td class="pin">GND общий</td></tr>
+    <tr><td>5 V</td><td>VBUS флешки</td><td class="pin">отдельный 5 В, не с платы</td></tr>
+  </table>
+
+  <h2>DevKit — GPIO19 / GPIO20</h2>
+  <p>Те же ноги чипа. На DevKitC это нативный USB (не порт CH343). Прошивать с UART (CH343). После старта Host нативный USB в ПК не держать.</p>
+
+  <table>
+    <tr><th>Сигнал</th><th>Флешка</th><th>DevKit</th></tr>
+    <tr><td>D−</td><td>USB D−</td><td class="pin">GPIO19</td></tr>
+    <tr><td>D+</td><td>USB D+</td><td class="pin">GPIO20</td></tr>
+    <tr><td>GND</td><td>GND</td><td class="pin">GND общий</td></tr>
+    <tr><td>5 V</td><td>VBUS флешки</td><td class="pin">отдельный 5 В</td></tr>
+    <tr><td>Прошивка</td><td>—</td><td class="pin">CH343 UART, не GPIO19/20</td></tr>
+  </table>
+</section>
+
+<footer>
+  Пины из <span class="pin">board_jc3248.h</span> / <span class="pin">board_s3devkit.h</span> и текущего <span class="pin">kit_config.h</span>. UART: TX платы на RX компаньона. Компаньон: не GPIO 9 и не GPIO 46.
+</footer>
+</body>
+</html>

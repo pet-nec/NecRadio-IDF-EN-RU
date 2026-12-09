@@ -1,0 +1,892 @@
+#include "esp_attr.h"
+#include "sdcard.h"
+
+#include "board.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
+#include "driver/gpio.h"
+#include "driver/sdspi_host.h"
+#include "driver/spi_common.h"
+#include "driver/spi_master.h"
+#include "stations.h"
+#include "nr_lang.h"
+
+void __attribute__((weak)) ui_redraw(void) {}
+void __attribute__((weak)) player_stop(void) {}
+int __attribute__((weak)) player_source(void) { return -1; }
+
+#include <ctype.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static const char *TAG = "sd";
+
+typedef struct {
+    char path[160];
+    char title[96];
+    uint8_t dir;
+    uint8_t up;
+} sd_file_t;
+
+static sdmmc_card_t *s_card;
+static bool s_sd;
+static bool s_bus_ready;
+static spi_host_device_t s_spi_host;
+static sdmmc_host_t s_host;
+static sdspi_device_config_t s_slot;
+static int s_watch;
+static char s_boot_msg[24];  /* sd_init() */
+static bool s_usb;
+static const char *s_mount = SD_MOUNT;
+/* big lists live in PSRAM: internal RAM is needed by WiFi, lwIP and DMA */
+EXT_RAM_BSS_ATTR static sd_file_t s_files[SD_MAX_FILES];
+static int s_n;
+static int s_play = -1;
+static char s_play_path[160];
+static char s_browse[160];
+
+static bool audio_ext(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot || !dot[1]) {
+        return false;
+    }
+    char ext[8];
+    size_t n = 0;
+    for (const char *p = dot + 1; *p && n + 1 < sizeof(ext); p++) {
+        ext[n++] = (char)tolower((unsigned char)*p);
+    }
+    ext[n] = 0;
+    return !strcmp(ext, "mp3") || !strcmp(ext, "aac") || !strcmp(ext, "wav") || !strcmp(ext, "m4a") ||
+           !strcmp(ext, "flac") || !strcmp(ext, "ogg") || !strcmp(ext, "opus");
+}
+
+static void make_title(const char *name, char *out, size_t n)
+{
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    strlcpy(out, base, n);
+    char *dot = strrchr(out, '.');
+    if (dot) {
+        *dot = 0;
+    }
+}
+
+static bool mayak_name_eq(const char *name, int hour)
+{
+    char want[32];
+    snprintf(want, sizeof(want), "mayak-%02d-00.mp3", hour);
+    size_t n = strlen(want);
+    if (!name || strlen(name) != n) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        char a = name[i];
+        char b = want[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = (char)(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (char)(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool mayak_try(const char *card_path, char *out, size_t n)
+{
+    char vfs[192];
+    sd_vfs_from_card(card_path, vfs, sizeof(vfs));
+    FILE *f = fopen(vfs, "rb");
+    if (!f) {
+        return false;
+    }
+    fclose(f);
+    strlcpy(out, card_path, n);
+    return true;
+}
+
+static bool mayak_scan(const char *dir, int hour, char *out, size_t n)
+{
+    char vfs[192];
+    if (dir && dir[0]) {
+        sd_vfs_from_card(dir, vfs, sizeof(vfs));
+    } else {
+        strlcpy(vfs, SD_MOUNT, sizeof(vfs));
+    }
+    DIR *d = opendir(vfs);
+    if (!d) {
+        return false;
+    }
+    struct dirent *e;
+    bool found = false;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.' || e->d_type == DT_DIR) {
+            continue;
+        }
+        if (!mayak_name_eq(e->d_name, hour)) {
+            continue;
+        }
+        if (dir && dir[0]) {
+            snprintf(out, n, "%s/%s", dir, e->d_name);
+        } else {
+            snprintf(out, n, "/%s", e->d_name);
+        }
+        found = true;
+        break;
+    }
+    closedir(d);
+    return found;
+}
+
+bool sd_find_mayak(int hour, char *card_path, size_t n)
+{
+    if ((!s_sd && !s_usb) || !card_path || n < 16 || hour < 0 || hour > 23) {
+        return false;
+    }
+    char direct[64];
+    snprintf(direct, sizeof(direct), "/mayak/mayak-%02d-00.mp3", hour);
+    if (mayak_try(direct, card_path, n)) {
+        return true;
+    }
+    snprintf(direct, sizeof(direct), "/mayak-%02d-00.mp3", hour);
+    if (mayak_try(direct, card_path, n)) {
+        return true;
+    }
+    snprintf(direct, sizeof(direct), "/music/mayak-%02d-00.mp3", hour);
+    if (mayak_try(direct, card_path, n)) {
+        return true;
+    }
+    const char *dirs[] = {"/mayak", "/music", "/sd-mayak/mayak", ""};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (mayak_scan(dirs[i], hour, card_path, n)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void sd_vfs_from_card(const char *card_path, char *out, size_t n)
+{
+    if (!card_path || !out || n < 8) {
+        if (out && n) {
+            out[0] = 0;
+        }
+        return;
+    }
+    if (!strncmp(card_path, "/sd", 3) || !strncmp(card_path, "/usb", 4)) {
+        strlcpy(out, card_path, n);
+        return;
+    }
+    if (card_path[0] == '/') {
+        snprintf(out, n, "%s%s", s_mount, card_path);
+    } else {
+        snprintf(out, n, "%s/%s", s_mount, card_path);
+    }
+}
+
+static void log_mayak(void)
+{
+    DIR *d = opendir(SD_MOUNT "/mayak");
+    if (!d) {
+        ESP_LOGI(TAG, "/mayak folder not found (hourly chime)");
+        return;
+    }
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') {
+            continue;
+        }
+        ESP_LOGI(TAG, "mayak: %s", e->d_name);
+        n++;
+    }
+    closedir(d);
+    ESP_LOGI(TAG, "/mayak files=%d", n);
+}
+
+static int join_path(char *out, size_t n, const char *dir, const char *name)
+{
+    size_t dl = strlen(dir);
+    size_t nl = strlen(name);
+    if (n < 4 || dl + 1 + nl + 1 > n) {
+        return 0;
+    }
+    memcpy(out, dir, dl);
+    out[dl] = '/';
+    memcpy(out + dl + 1, name, nl + 1);
+    return 1;
+}
+
+static bool entry_is_dir(const char *vfs_dir, const struct dirent *e)
+{
+    if (e->d_type == DT_DIR) {
+        return true;
+    }
+    if (e->d_type == DT_REG) {
+        return false;
+    }
+    char path[420];
+    struct stat st;
+    if (!join_path(path, sizeof(path), vfs_dir, e->d_name)) {
+        return false;
+    }
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void add_item(const char *path, const char *title, int dir, int up)
+{
+    if (s_n >= SD_MAX_FILES) {
+        return;
+    }
+    strlcpy(s_files[s_n].path, path ? path : "", sizeof(s_files[s_n].path));
+    strlcpy(s_files[s_n].title, title ? title : "", sizeof(s_files[s_n].title));
+    s_files[s_n].dir = dir ? 1 : 0;
+    s_files[s_n].up = up ? 1 : 0;
+    s_n++;
+}
+
+static int at_volume_root(void)
+{
+    return !strcmp(s_browse, SD_MOUNT) || !strcmp(s_browse, USB_MOUNT);
+}
+
+static int show_up(void)
+{
+    if (!s_browse[0]) {
+        return 0;
+    }
+    if (!at_volume_root()) {
+        return 1;
+    }
+    return s_sd && s_usb;
+}
+
+static void browse_up(void)
+{
+    if (!s_browse[0] || at_volume_root()) {
+        s_browse[0] = 0;
+        return;
+    }
+    char *slash = strrchr(s_browse, '/');
+    if (!slash || slash == s_browse) {
+        s_browse[0] = 0;
+        return;
+    }
+    *slash = 0;
+}
+
+static void list_browse(void)
+{
+    if (show_up()) {
+        add_item("", "..", 1, 1);
+    }
+    DIR *d = opendir(s_browse);
+    if (!d) {
+        return;
+    }
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && s_n < SD_MAX_FILES) {
+        if (e->d_name[0] == '.' || !entry_is_dir(s_browse, e)) {
+            continue;
+        }
+        char path[160];
+        char title[96];
+        if (!join_path(path, sizeof(path), s_browse, e->d_name)) {
+            continue;
+        }
+        strlcpy(title, e->d_name, sizeof(title) - 1);
+        size_t tn = strlen(title);
+        if (tn + 1 < sizeof(title)) {
+            title[tn] = '/';
+            title[tn + 1] = 0;
+        }
+        add_item(path, title, 1, 0);
+    }
+    closedir(d);
+    d = opendir(s_browse);
+    if (!d) {
+        return;
+    }
+    while ((e = readdir(d)) != NULL && s_n < SD_MAX_FILES) {
+        if (e->d_name[0] == '.' || entry_is_dir(s_browse, e) || !audio_ext(e->d_name)) {
+            continue;
+        }
+        char path[160];
+        char title[96];
+        if (!join_path(path, sizeof(path), s_browse, e->d_name)) {
+            continue;
+        }
+        make_title(e->d_name, title, sizeof(title));
+        add_item(path, title, 0, 0);
+    }
+    closedir(d);
+}
+
+static void restore_play(const char *was)
+{
+    s_play = -1;
+    if (!was || !was[0]) {
+        return;
+    }
+    for (int i = 0; i < s_n; i++) {
+        if (!s_files[i].dir && !strcmp(s_files[i].path, was)) {
+            s_play = i;
+            return;
+        }
+    }
+}
+
+void sd_scan(void)
+{
+    char was[160];
+    strlcpy(was, s_play_path, sizeof(was));
+    s_n = 0;
+    s_play = -1;
+    if (s_browse[0]) {
+        int on_sd = !strncmp(s_browse, SD_MOUNT, strlen(SD_MOUNT));
+        int on_usb = !strncmp(s_browse, USB_MOUNT, strlen(USB_MOUNT));
+        if ((on_sd && !s_sd) || (on_usb && !s_usb) || (!on_sd && !on_usb)) {
+            s_browse[0] = 0;
+        }
+    }
+    if (!s_browse[0]) {
+        if (s_sd && s_usb) {
+            add_item(SD_MOUNT, "SD/", 1, 0);
+            add_item(USB_MOUNT, "USB/", 1, 0);
+            restore_play(was);
+            ESP_LOGI(TAG, "volumes sd+usb");
+            return;
+        }
+        if (s_sd) {
+            strlcpy(s_browse, SD_MOUNT, sizeof(s_browse));
+        } else if (s_usb) {
+            strlcpy(s_browse, USB_MOUNT, sizeof(s_browse));
+        } else {
+            return;
+        }
+    }
+    list_browse();
+    restore_play(was);
+    ESP_LOGI(TAG, "folder %s entries=%d", s_browse, s_n);
+}
+
+bool sd_open(int idx)
+{
+    if (idx < 0 || idx >= s_n || !s_files[idx].dir) {
+        return false;
+    }
+    if (s_files[idx].up) {
+        browse_up();
+    } else if (s_files[idx].path[0]) {
+        strlcpy(s_browse, s_files[idx].path, sizeof(s_browse));
+    }
+    sd_scan();
+    sd_rebuild_stations();
+    return true;
+}
+
+const char *sd_browse_title(void)
+{
+    if (!s_browse[0]) {
+        return "SD-USB";
+    }
+    if (!strcmp(s_browse, SD_MOUNT)) {
+        return "SD";
+    }
+    if (!strcmp(s_browse, USB_MOUNT)) {
+        return "USB";
+    }
+    const char *slash = strrchr(s_browse, '/');
+    return (slash && slash[1]) ? slash + 1 : s_browse;
+}
+
+void sd_browse_label(char *out, size_t n)
+{
+    if (!out || n == 0) {
+        return;
+    }
+    if (!s_browse[0]) {
+        strlcpy(out, "SD-USB", n);
+        return;
+    }
+    if (!strncmp(s_browse, SD_MOUNT, strlen(SD_MOUNT))) {
+        snprintf(out, n, "SD%s", s_browse + strlen(SD_MOUNT));
+        return;
+    }
+    if (!strncmp(s_browse, USB_MOUNT, strlen(USB_MOUNT))) {
+        snprintf(out, n, "USB%s", s_browse + strlen(USB_MOUNT));
+        return;
+    }
+    strlcpy(out, s_browse, n);
+}
+
+static void sd_publish(void)
+{
+    sd_scan();
+    sd_rebuild_stations();
+    ui_redraw();
+}
+
+void sd_set_usb_ready(bool ready)
+{
+    if (!ready && sd_playing_is_usb() && player_source() == 1) {
+        player_stop();
+        s_play = -1;
+    }
+    s_usb = ready;
+    if (ready) {
+        /* USB paths are absolute. Chimes and web uploads stay on SD while a card is in. */
+        if (!s_sd) {
+            s_mount = USB_MOUNT;
+        }
+    } else if (s_sd) {
+        s_mount = SD_MOUNT;
+    }
+    sd_publish();
+    ESP_LOGI(TAG, "USB %s", ready ? "inserted" : "removed");
+}
+
+void sd_rebuild_stations(void)
+{
+    stations_lock();  // drop + re-add as one step (web / USB task may change the list too)
+    stations_drop_sd();
+    for (int i = 0; i < s_n; i++) {
+        if (s_files[i].dir || !s_files[i].path[0]) {
+            continue;
+        }
+        char url[176];
+        snprintf(url, sizeof(url), "sd:%s", s_files[i].path);
+        stations_add_nosave(s_files[i].title, url, "");
+    }
+    stations_unlock();
+    ESP_LOGI(TAG, "rebuilt station list, total=%d", stations_count());
+}
+
+const char *sd_boot_msg(void)
+{
+    return s_boot_msg;
+}
+
+static uint8_t sd_spi_byte(spi_device_handle_t dev, uint8_t v)
+{
+    spi_transaction_t t = {
+        .length = 8,
+        .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA,
+    };
+    t.tx_data[0] = v;
+    if (spi_device_polling_transmit(dev, &t) != ESP_OK) {
+        return 0xFF;
+    }
+    return t.rx_data[0];
+}
+
+/* CMD0: 0xFF = no MISO/power, 0x01 = card alive (idle). */
+static int sd_cmd0(spi_host_device_t host)
+{
+    spi_device_interface_config_t cfg = {
+        .clock_speed_hz = 100000,
+        .mode = 0,
+        .spics_io_num = -1,
+        .queue_size = 1,
+    };
+    spi_device_handle_t dev = NULL;
+    if (spi_bus_add_device(host, &cfg, &dev) != ESP_OK) {
+        return -1;
+    }
+    gpio_set_level(SD_CS, 1);
+    for (int i = 0; i < 12; i++) {
+        (void)sd_spi_byte(dev, 0xFF);
+    }
+    gpio_set_level(SD_CS, 0);
+    static const uint8_t cmd0[] = {0x40, 0x00, 0x00, 0x00, 0x00, 0x95};
+    for (int i = 0; i < 6; i++) {
+        (void)sd_spi_byte(dev, cmd0[i]);
+    }
+    int r = 0xFF;
+    for (int i = 0; i < 16; i++) {
+        r = sd_spi_byte(dev, 0xFF);
+        if (r != 0xFF) {
+            break;
+        }
+    }
+    gpio_set_level(SD_CS, 1);
+    (void)sd_spi_byte(dev, 0xFF);
+    spi_bus_remove_device(dev);
+    return r;
+}
+
+static void sd_idle_cs(void)
+{
+    uint64_t mask = 1ULL << SD_CS;
+#if defined(TFT_CS)
+    if (TFT_CS >= 0) {
+        mask |= 1ULL << TFT_CS;
+    }
+#endif
+#if defined(T_CS)
+    if (T_CS >= 0) {
+        mask |= 1ULL << T_CS;
+    }
+#endif
+    gpio_config_t io = {
+        .pin_bit_mask = mask,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+    gpio_set_level(SD_CS, 1);
+#if defined(TFT_CS)
+    if (TFT_CS >= 0) {
+        gpio_set_level(TFT_CS, 1);
+    }
+#endif
+#if defined(T_CS)
+    if (T_CS >= 0) {
+        gpio_set_level(T_CS, 1);
+    }
+#endif
+}
+
+static bool sd_mount_once(void)
+{
+    if (s_sd || !s_bus_ready) {
+        return false;
+    }
+    int r1 = sd_cmd0(s_spi_host);
+    if (r1 < 0 || r1 == 0xFF) {
+        return false;
+    }
+    esp_vfs_fat_sdmmc_mount_config_t mount = {
+        .format_if_mount_failed = false,
+        .max_files = 4,
+        .allocation_unit_size = 16 * 1024,
+    };
+    s_host.max_freq_khz = 4000;
+    sd_idle_cs();
+    esp_err_t err = esp_vfs_fat_sdspi_mount(SD_MOUNT, &s_host, &s_slot, &mount, &s_card);
+    if (err != ESP_OK) {
+        if (s_card) {
+            (void)esp_vfs_fat_sdcard_unmount(SD_MOUNT, s_card);
+            s_card = NULL;
+        }
+        return false;
+    }
+    s_sd = true;
+    s_mount = SD_MOUNT;
+    mkdir(SD_MOUNT "/music", 0775);
+    ESP_LOGI(TAG, "SD inserted");
+    sd_publish();
+    return true;
+}
+
+static void sd_gone(void)
+{
+    if (player_source() == 1 && !sd_playing_is_usb()) {
+        player_stop();
+        s_play = -1;
+    }
+    s_sd = false;
+    if (s_card) {
+        (void)esp_vfs_fat_sdcard_unmount(SD_MOUNT, s_card);
+        s_card = NULL;
+    }
+    if (s_usb) {
+        s_mount = USB_MOUNT;
+    }
+    ESP_LOGI(TAG, "SD removed");
+    sd_publish();
+}
+
+static void sd_watch(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        if (s_sd && s_card) {
+            if (sdmmc_get_status(s_card) != ESP_OK) {
+                sd_gone();
+            }
+        } else if (!s_sd) {
+            (void)sd_mount_once();
+        }
+    }
+}
+
+static void sd_watch_start(void)
+{
+    if (s_watch) {
+        return;
+    }
+    if (xTaskCreate(sd_watch, "sdwatch", 4096, NULL, 2, NULL) == pdPASS) {
+        s_watch = 1;
+    }
+}
+
+esp_err_t sd_init(void)
+{
+    strlcpy(s_boot_msg, TR("SD нет", "No SD"), sizeof(s_boot_msg));
+    if (SD_CS < 0) {
+        ESP_LOGW(TAG, "no SD pins on this board");
+        snprintf(s_boot_msg, sizeof(s_boot_msg), "%s", TR("SD выкл", "SD off"));
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    sd_idle_cs();
+    gpio_set_pull_mode((gpio_num_t)SD_MISO, GPIO_PULLUP_ONLY);
+    vTaskDelay(pdMS_TO_TICKS(80));
+
+    spi_host_device_t sd_host = SPI3_HOST;
+#if defined(TFT_SCK)
+    if (SD_SCK == TFT_SCK) {
+        /* DevKit: card shares the panel SPI. Keep TFT/touch CS high so they don't drive MISO. */
+        sd_host = SPI2_HOST;
+    }
+#endif
+    spi_bus_config_t bus = {
+        .mosi_io_num = SD_MOSI,
+        .miso_io_num = SD_MISO,
+        .sclk_io_num = SD_SCK,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 16384,
+    };
+    esp_err_t err = spi_bus_initialize(sd_host, &bus, SPI_DMA_CH_AUTO);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "SPI host %d %s", (int)sd_host, esp_err_to_name(err));
+        return err;
+    }
+
+    ESP_LOGI(TAG, "SPI host=%d CS=%d SCK=%d MOSI=%d MISO=%d",
+             (int)sd_host, (int)SD_CS, (int)SD_SCK, (int)SD_MOSI, (int)SD_MISO);
+    s_spi_host = sd_host;
+    s_host = (sdmmc_host_t)SDSPI_HOST_DEFAULT();
+    s_host.slot = sd_host;
+    s_slot = (sdspi_device_config_t)SDSPI_DEVICE_CONFIG_DEFAULT();
+    s_slot.gpio_cs = SD_CS;
+    s_slot.host_id = sd_host;
+    s_bus_ready = true;
+
+    int r1 = sd_cmd0(sd_host);
+    ESP_LOGI(TAG, "CMD0 R1=0x%02X", r1 & 0xFF);
+    if (r1 < 0 || r1 == 0xFF) {
+        snprintf(s_boot_msg, sizeof(s_boot_msg), TR("SD нет пит.", "SD no power"));
+    } else {
+        snprintf(s_boot_msg, sizeof(s_boot_msg), "SD R1=%02X", r1 & 0xFF);
+    }
+
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    host.slot = sd_host;
+    host.max_freq_khz = SDMMC_FREQ_PROBING;
+
+    sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+    slot.gpio_cs = SD_CS;
+    slot.host_id = sd_host;
+
+    esp_vfs_fat_sdmmc_mount_config_t mount = {
+        .format_if_mount_failed = false,
+        .max_files = 4,
+        .allocation_unit_size = 16 * 1024,
+    };
+
+    /* Fastest first: the old ascending order stopped at the first success, so a card
+     * present at boot ran at 400 kHz (~40 KB/s) and web uploads crawled. Hot-plug
+     * (sd_mount_once) already uses 4 MHz. */
+    const int khz[] = { 4000, 1000, SDMMC_FREQ_PROBING };
+    err = ESP_FAIL;
+    for (int f = 0; f < 3 && err != ESP_OK; f++) {
+        host.max_freq_khz = khz[f];
+        sd_idle_cs();
+        vTaskDelay(pdMS_TO_TICKS(50));
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            err = esp_vfs_fat_sdspi_mount(SD_MOUNT, &host, &slot, &mount, &s_card);
+            if (err == ESP_OK) {
+                ESP_LOGI(TAG, "mounted at %d kHz", khz[f]);
+                snprintf(s_boot_msg, sizeof(s_boot_msg), TR("SD ок", "SD ok"));
+                break;
+            }
+            ESP_LOGW(TAG, "mount %d kHz try %d: %s", khz[f], attempt, esp_err_to_name(err));
+            (void)esp_vfs_fat_sdcard_unmount(SD_MOUNT, s_card);
+            s_card = NULL;
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
+    }
+    if (err != ESP_OK) {
+        s_sd = false;
+        ESP_LOGW(TAG, "no card");
+        sd_watch_start();
+        return err;
+    }
+    s_sd = true;
+    s_mount = SD_MOUNT;
+    sdmmc_card_print_info(stdout, s_card);
+    mkdir(SD_MOUNT "/music", 0775);
+    sd_scan();
+    log_mayak();
+    if (s_n > 0) {
+        sd_rebuild_stations();
+    }
+    sd_watch_start();
+    return ESP_OK;
+}
+
+bool sd_available(void)
+{
+    return s_sd || s_usb;
+}
+
+int sd_file_count(void)
+{
+    return s_n;
+}
+
+const char *sd_file_path(int idx)
+{
+    if (idx < 0 || idx >= s_n) {
+        return "";
+    }
+    return s_files[idx].path;
+}
+
+const char *sd_file_title(int idx)
+{
+    if (idx < 0 || idx >= s_n) {
+        return "";
+    }
+    return s_files[idx].title;
+}
+
+bool sd_file_is_usb(int idx)
+{
+    const char *p = sd_file_path(idx);
+    return p && p[0] && !strncmp(p, "/usb", 4);
+}
+
+bool sd_file_is_dir(int idx)
+{
+    if (idx < 0 || idx >= s_n) {
+        return false;
+    }
+    return s_files[idx].dir != 0;
+}
+
+int sd_next_file(int idx, int dir)
+{
+    if (s_n <= 0 || dir == 0) {
+        return -1;
+    }
+    int step = dir > 0 ? 1 : -1;
+    int i = idx;
+    for (int k = 0; k < s_n; k++) {
+        i += step;
+        if (i < 0) {
+            i = s_n - 1;
+        }
+        if (i >= s_n) {
+            i = 0;
+        }
+        if (!s_files[i].dir && s_files[i].path[0]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int sd_kind_count(int usb)
+{
+    int n = 0;
+    for (int i = 0; i < s_n; i++) {
+        if (!s_files[i].dir && sd_file_is_usb(i) == (usb != 0)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+int sd_kind_index(int usb, int local)
+{
+    int n = 0;
+    for (int i = 0; i < s_n; i++) {
+        if (s_files[i].dir || sd_file_is_usb(i) != (usb != 0)) {
+            continue;
+        }
+        if (n == local) {
+            return i;
+        }
+        n++;
+    }
+    return -1;
+}
+
+const char *sd_kind_title(int usb, int local)
+{
+    int g = sd_kind_index(usb, local);
+    return g >= 0 ? sd_file_title(g) : "";
+}
+
+bool sd_playing_is_usb(void)
+{
+    return sd_file_is_usb(s_play);
+}
+
+int sd_playing_index(void)
+{
+    return s_play;
+}
+
+void sd_set_playing(int idx)
+{
+    s_play = idx;
+    if (idx >= 0 && idx < s_n && !s_files[idx].dir) {
+        strlcpy(s_play_path, s_files[idx].path, sizeof(s_play_path));
+    } else if (idx < 0) {
+        s_play_path[0] = 0;
+    }
+}
+
+bool sd_delete(int idx)
+{
+    if ((!s_sd && !s_usb) || idx < 0 || idx >= s_n || s_files[idx].dir) {
+        return false;
+    }
+    char vfs[192];
+    sd_vfs_from_card(s_files[idx].path, vfs, sizeof(vfs));
+    if (unlink(vfs) != 0) {
+        return false;
+    }
+    sd_scan();
+    sd_rebuild_stations();
+    return true;
+}
+
+esp_err_t sd_create_music_file(const char *name, FILE **out)
+{
+    if ((!s_sd && !s_usb) || !name || !out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    if (!base[0] || strchr(base, '\\')) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    mkdir(s_mount[0] ? s_mount : SD_MOUNT, 0775);
+    char music[32];
+    snprintf(music, sizeof(music), "%s/music", s_mount);
+    mkdir(music, 0775);
+    char vfs[192];
+    char nbuf[140];
+    strlcpy(nbuf, base, sizeof(nbuf));
+    snprintf(vfs, sizeof(vfs), "%s/music/%s", s_mount, nbuf);
+    *out = fopen(vfs, "wb");
+    return *out ? ESP_OK : ESP_FAIL;
+}

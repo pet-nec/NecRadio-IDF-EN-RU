@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NecRadio — энкодер</title>
+<style>
+  :root { --bg:#1a1008; --card:#2a1a10; --ink:#f4e6d0; --muted:#c4a070; --acc:#ff8c00; --ok:#33cc66; --line:#4a3020; --wifi:#6ea8fe; --ap:#e8c44a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Segoe UI, Arial, sans-serif; background:var(--bg); color:var(--ink); }
+  header, section, footer { max-width:1080px; margin:0 auto; padding:8px 20px; }
+  header { padding-top:28px; }
+  h1 { margin:0 0 8px; color:var(--acc); font-size:26px; }
+  h2 { margin:28px 0 10px; color:var(--acc); font-size:22px; }
+  h3 { margin:18px 0 8px; color:var(--ink); font-size:17px; }
+  p, li { line-height:1.45; }
+  .muted { color:var(--muted); }
+  nav { display:flex; gap:8px; flex-wrap:wrap; margin:16px 0; }
+  nav a { color:#000; background:var(--acc); text-decoration:none; padding:6px 12px; border-radius:6px; font-weight:700; font-size:13px; }
+  nav a.wifi { background:var(--wifi); }
+  nav a.ap { background:var(--ap); }
+  .note { background:var(--card); border-left:4px solid var(--acc); padding:12px 16px; border-radius:0 8px 8px 0; margin:12px 0; }
+  .note.wifi { border-left-color:var(--wifi); }
+  .note.ap { border-left-color:var(--ap); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px; margin:14px 0 24px; }
+  .card { background:var(--card); border-radius:12px; padding:14px 16px 16px; border:1px solid var(--line); }
+  .card h3 { margin:0 0 10px; color:var(--acc); }
+  .card.ap h3 { color:var(--ap); }
+  .card.wifi h3 { color:var(--wifi); }
+  table { width:100%; border-collapse:collapse; margin:8px 0 0; font-size:14px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--acc); width:28%; }
+  .card.ap th { color:var(--ap); }
+  .card.wifi th { color:var(--wifi); }
+  svg.knob { width:100%; height:auto; display:block; margin:4px 0 8px; }
+  .legend { display:flex; flex-wrap:wrap; gap:10px 18px; margin:8px 0 16px; font-size:14px; }
+  .legend span { display:flex; align-items:center; gap:8px; }
+  .dot { width:12px; height:12px; border-radius:50%; display:inline-block; }
+  footer { color:var(--muted); font-size:14px; padding-bottom:40px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NecRadio — работа энкодера</h1>
+  <p class="muted">KY-040. Крутить = щелчки. Кнопка: 1 клик, 2 клика, 3 клика, долгое нажатие. Два разных мира: с роутером и без (AP).</p>
+  <nav>
+    <a href="#legend">Жесты</a>
+    <a class="wifi" href="#wifi">С роутером</a>
+    <a class="ap" href="#ap">AP / без роутера</a>
+    <a href="Подключения.html">Подключения</a>
+  </nav>
+</header>
+
+<section id="legend">
+  <h2>Жесты</h2>
+  <div class="legend">
+    <span><i class="dot" style="background:#ff8c00"></i> крутить</span>
+    <span><i class="dot" style="background:#33cc66"></i> 1 клик</span>
+    <span><i class="dot" style="background:#6ea8fe"></i> 2 клика</span>
+    <span><i class="dot" style="background:#c084fc"></i> 3 клика</span>
+    <span><i class="dot" style="background:#e8c44a"></i> долгое</span>
+  </div>
+  <svg class="knob" viewBox="0 0 900 220" role="img" aria-label="Жесты энкодера">
+    <rect x="8" y="8" width="884" height="204" rx="14" fill="#2a1a10" stroke="#4a3020"/>
+    <circle cx="100" cy="110" r="62" fill="#1a1008" stroke="#ff8c00" stroke-width="4"/>
+    <circle cx="100" cy="110" r="18" fill="#ff8c00"/>
+    <path d="M100 48 A62 62 0 0 1 162 110" fill="none" stroke="#ff8c00" stroke-width="6"/>
+    <path d="M100 172 A62 62 0 0 1 38 110" fill="none" stroke="#ff8c00" stroke-width="6"/>
+    <polygon points="166,110 154,100 154,120" fill="#ff8c00"/>
+    <polygon points="34,110 46,100 46,120" fill="#ff8c00"/>
+    <text x="100" y="205" text-anchor="middle" fill="#ff8c00" font-size="14" font-weight="700">крутить</text>
+
+    <circle cx="270" cy="110" r="62" fill="#1a1008" stroke="#33cc66" stroke-width="4"/>
+    <circle cx="270" cy="110" r="22" fill="#33cc66"/>
+    <text x="270" y="116" text-anchor="middle" fill="#102" font-size="16" font-weight="700">1</text>
+    <text x="270" y="205" text-anchor="middle" fill="#33cc66" font-size="14" font-weight="700">1 клик</text>
+
+    <circle cx="440" cy="110" r="62" fill="#1a1008" stroke="#6ea8fe" stroke-width="4"/>
+    <circle cx="440" cy="110" r="22" fill="#6ea8fe"/>
+    <text x="440" y="116" text-anchor="middle" fill="#102" font-size="16" font-weight="700">2</text>
+    <text x="440" y="205" text-anchor="middle" fill="#6ea8fe" font-size="14" font-weight="700">2 клика</text>
+
+    <circle cx="610" cy="110" r="62" fill="#1a1008" stroke="#c084fc" stroke-width="4"/>
+    <circle cx="610" cy="110" r="22" fill="#c084fc"/>
+    <text x="610" y="116" text-anchor="middle" fill="#102" font-size="16" font-weight="700">3</text>
+    <text x="610" y="205" text-anchor="middle" fill="#c084fc" font-size="14" font-weight="700">3 клика</text>
+
+    <circle cx="780" cy="110" r="62" fill="#1a1008" stroke="#e8c44a" stroke-width="4"/>
+    <circle cx="780" cy="110" r="22" fill="#e8c44a"/>
+    <text x="780" y="116" text-anchor="middle" fill="#102" font-size="13" font-weight="700">hold</text>
+    <text x="780" y="205" text-anchor="middle" fill="#e8c44a" font-size="14" font-weight="700">долгое</text>
+  </svg>
+  <div class="note">Пока крутите — клики сбрасываются. Пауза между кликами ~0,45 с. Заставка: первое движение только будит экран. Тач, веб и пульт — отдельно, здесь только ручка.</div>
+</section>
+
+<section id="wifi">
+  <h2>С роутером и интернетом</h2>
+  <div class="note wifi">Обычный режим. Главная — PLAYER. Долгое на главной открывает сетку вкладок. Со любой вкладки кроме главной: <b>2 клика = домой</b>.</div>
+
+  <div class="grid">
+    <article class="card wifi">
+      <h3>Главная PLAYER</h3>
+      <svg class="knob" viewBox="0 0 320 172">
+        <rect width="320" height="172" rx="10" fill="#142033"/>
+        <text x="160" y="28" text-anchor="middle" fill="#6ea8fe" font-size="13">норма</text>
+        <text x="80" y="70" fill="#ff8c00" font-size="13">крутить → громкость</text>
+        <text x="80" y="94" fill="#33cc66" font-size="13">1 клик → play / pause</text>
+        <text x="80" y="118" fill="#6ea8fe" font-size="13">2 клика → выбор станции/трека</text>
+        <text x="80" y="140" fill="#c084fc" font-size="13">3 клика → включить радио</text>
+        <text x="80" y="162" fill="#e8c44a" font-size="13">долгое → меню вкладок</text>
+      </svg>
+      <table>
+        <tr><th>Крутить</th><td>Громкость ±2%.</td></tr>
+        <tr><th>1 клик</th><td>Play/Pause текущего источника.</td></tr>
+        <tr><th>2 клика</th><td>Режим выбора (имя зелёное). Ещё 2 клика — выход без смены.</td></tr>
+        <tr><th>В выборе крутить</th><td>Радио — станции. SD — файлы. DLNA — список. FM — частота 0,1 МГц. BT — Prev/Next на телефоне.</td></tr>
+        <tr><th>1 клик в выборе</th><td>Играть выбранное и снова громкость. BT: треки уже ушли на телефон.</td></tr>
+        <tr><th>3 клика</th><td>Включить интернет-радио. Если играют SD, USB, FM или другой источник — он останавливается и включается радио. Если радио уже играет, оно продолжается без перезапуска.</td></tr>
+        <tr><th>Надпись NecRadio</th><td>Нажатие на надпись NecRadio на главном экране делает то же, что 3 клика энкодера.</td></tr>
+        <tr><th>Долгое</th><td>Сетка вкладок.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>Меню вкладок</h3>
+      <table>
+        <tr><th>Крутить</th><td>PLAYER, NecRadio, SD-USB, DLNA, FM, BT, CLOCK, WX, FIND, HOME.</td></tr>
+        <tr><th>1 клик</th><td>Открыть плитку. HOME — на главную.</td></tr>
+        <tr><th>2 клика</th><td>На главную.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>NecRadio — станции</h3>
+      <table>
+        <tr><th>Крутить</th><td>Курсор по интернет-станциям.</td></tr>
+        <tr><th>1 клик</th><td>Играть и уйти на главную.</td></tr>
+        <tr><th>2 клика</th><td>На главную без смены.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>SD-USB</h3>
+      <table>
+        <tr><th>Крутить</th><td>Курсор по файлам SD / USB.</td></tr>
+        <tr><th>1 клик</th><td>Играть файл и на главную.</td></tr>
+        <tr><th>2 клика</th><td>На главную.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>DLNA</h3>
+      <table>
+        <tr><th>Крутить</th><td>Сервер или трек в папке.</td></tr>
+        <tr><th>1 клик</th><td>Пусто — поиск. Папка — войти. Трек — играть (часто на главную).</td></tr>
+        <tr><th>2 клика</th><td>На главную.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>FM</h3>
+      <table>
+        <tr><th>Крутить</th><td>Громкость. После долгого — частота 0,1 МГц.</td></tr>
+        <tr><th>1 клик</th><td>Вкл/выкл FM. Если крутите частоту — подтвердить и снова громкость.</td></tr>
+        <tr><th>2 клика</th><td>На главную.</td></tr>
+        <tr><th>Долгое</th><td>Набор частоты, без таймаута, пока не кликнете.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>Bluetooth</h3>
+      <table>
+        <tr><th>Крутить</th><td>Громкость. После 3 кликов — Next/Prev на телефоне (~5 с, потом снова громкость).</td></tr>
+        <tr><th>1 клик</th><td>Play/Pause. Модуль выкл — сначала старт.</td></tr>
+        <tr><th>3 клика</th><td>Режим листания треков. Ещё 1 клик — Play и выход.</td></tr>
+        <tr><th>2 клика</th><td>На главную.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>CLOCK — будильник</h3>
+      <table>
+        <tr><th>Крутить</th><td>Поля по кругу. Если поле в правке — меняет значение.</td></tr>
+        <tr><th>1 клик</th><td>Начать правку / подтвердить и сохранить. TEST — проиграть сейчас. HOME / MENU — выйти.</td></tr>
+        <tr><th>2 клика</th><td>Сохранить и на главную.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>Погода</h3>
+      <table>
+        <tr><th>Крутить</th><td>Фокус HOME / MENU внизу.</td></tr>
+        <tr><th>1 клик</th><td>Куда смотрит фокус.</td></tr>
+        <tr><th>2 клика</th><td>На главную.</td></tr>
+      </table>
+    </article>
+
+    <article class="card wifi">
+      <h3>FIND — Radio-Browser</h3>
+      <table>
+        <tr><th>Крутить</th><td>Фокус полей. В правке: категория или список станций.</td></tr>
+        <tr><th>1 клик</th><td>Правка / поиск / отметить / ADD / страница / HOME / MENU.</td></tr>
+        <tr><th>2 клика</th><td>На главную.</td></tr>
+      </table>
+    </article>
+  </div>
+</section>
+
+<section id="ap">
+  <h2>AP — нет роутера (лес, NecRadio-Setup)</h2>
+  <div class="note ap">Только FM, BT, SD-USB и главный пикер. Интернет-радио, DLNA, погода, поиск не открываются ручкой. Тач: громкость между HOME и MENU. VU справа снизу до середины экрана.</div>
+
+  <svg class="knob" viewBox="0 0 1080 220" role="img" aria-label="AP главный экран">
+    <rect x="8" y="8" width="1064" height="204" rx="14" fill="#2a2408" stroke="#e8c44a"/>
+    <text x="540" y="36" text-anchor="middle" fill="#e8c44a" font-size="18" font-weight="700">Главный AP — три плитки FM / BT / SD-USB</text>
+    <rect x="40" y="56" width="200" height="70" rx="10" fill="#1a1008" stroke="#c4a070"/>
+    <text x="140" y="98" text-anchor="middle" fill="#f4e6d0" font-size="20" font-weight="700">FM</text>
+    <rect x="260" y="56" width="200" height="70" rx="10" fill="#1a1008" stroke="#c4a070"/>
+    <text x="360" y="98" text-anchor="middle" fill="#f4e6d0" font-size="20" font-weight="700">BT</text>
+    <rect x="480" y="56" width="200" height="70" rx="10" fill="#1a1008" stroke="#c4a070"/>
+    <text x="580" y="98" text-anchor="middle" fill="#f4e6d0" font-size="20" font-weight="700">SD-USB</text>
+    <rect x="40" y="140" width="80" height="36" rx="6" fill="#ff8c00"/>
+    <text x="80" y="164" text-anchor="middle" fill="#000" font-size="13" font-weight="700">HOME</text>
+    <rect x="130" y="146" width="520" height="24" rx="8" fill="#4a3020"/>
+    <rect x="130" y="146" width="220" height="24" rx="8" fill="#33cc66"/>
+    <text x="390" y="164" text-anchor="middle" fill="#1a1008" font-size="12">громкость тачем</text>
+    <rect x="660" y="140" width="80" height="36" rx="6" fill="#ff8c00"/>
+    <text x="700" y="164" text-anchor="middle" fill="#000" font-size="13" font-weight="700">MENU</text>
+    <text x="820" y="88" fill="#ff8c00" font-size="14">крутить = громкость</text>
+    <text x="820" y="112" fill="#e8c44a" font-size="14">долгое = выбор плитки</text>
+    <text x="820" y="136" fill="#33cc66" font-size="14">1 клик = войти и включить</text>
+    <text x="820" y="160" fill="#6ea8fe" font-size="14">2 клика = остаться на пикере</text>
+  </svg>
+
+  <div class="grid">
+    <article class="card ap">
+      <h3>Главный пикер</h3>
+      <table>
+        <tr><th>Крутить</th><td>Громкость.</td></tr>
+        <tr><th>Долгое</th><td>Карусель плиток FM → BT → SD-USB.</td></tr>
+        <tr><th>1 клик</th><td>Только в карусели: сразу зайти на плитку и включить источник.</td></tr>
+        <tr><th>2 клика</th><td>Остаться на главном.</td></tr>
+        <tr><th>Долгое ещё раз</th><td>Снова громкость.</td></tr>
+      </table>
+    </article>
+
+    <article class="card ap">
+      <h3>FM в AP</h3>
+      <table>
+        <tr><th>Крутить</th><td>Громкость.</td></tr>
+        <tr><th>1 клик</th><td>Play/Pause (вкл/выкл FM).</td></tr>
+        <tr><th>Долгое</th><td>Карусель кнопок: SEEK−, −0.1, ON/OFF, +0.1, SEEK+, SCAN, STAR, FAV−, FAV+, HOME.</td></tr>
+        <tr><th>1 клик на кнопке</th><td>Нажать. −0.1 / +0.1 / FAV — после клика крутить параметр.</td></tr>
+        <tr><th>Долгое ещё раз</th><td>Выйти из карусели, снова громкость.</td></tr>
+        <tr><th>2 клика</th><td>На главный пикер.</td></tr>
+      </table>
+    </article>
+
+    <article class="card ap">
+      <h3>BT в AP</h3>
+      <table>
+        <tr><th>Крутить</th><td>Громкость.</td></tr>
+        <tr><th>1 клик</th><td>Play/Pause на телефоне (если BT выкл — старт).</td></tr>
+        <tr><th>Долгое</th><td>Карусель: ON/OFF, PREV, PLAY, PAUSE, STOP, NEXT, HOME.</td></tr>
+        <tr><th>1 клик на кнопке</th><td>Сразу действие (не крутится).</td></tr>
+        <tr><th>Долгое ещё раз</th><td>Снова громкость.</td></tr>
+        <tr><th>2 клика</th><td>На главный пикер.</td></tr>
+      </table>
+    </article>
+
+    <article class="card ap">
+      <h3>SD-USB в AP</h3>
+      <p class="muted">Не карусель кнопок — отдельно от FM/BT.</p>
+      <table>
+        <tr><th>Крутить</th><td>Громкость.</td></tr>
+        <tr><th>1 клик</th><td>Play / Pause текущего трека.</td></tr>
+        <tr><th>Долгое</th><td>Листать список файлов.</td></tr>
+        <tr><th>Крутить в списке</th><td>Курсор по трекам.</td></tr>
+        <tr><th>1 клик на треке</th><td>Играть этот файл.</td></tr>
+        <tr><th>Долгое ещё раз</th><td>Снова громкость.</td></tr>
+        <tr><th>2 клика</th><td>На главный пикер.</td></tr>
+      </table>
+    </article>
+  </div>
+
+  <svg class="knob" viewBox="0 0 1080 280" role="img" aria-label="Схема AP энкодера">
+    <rect x="8" y="8" width="1064" height="264" rx="14" fill="#1a1008" stroke="#e8c44a"/>
+    <text x="540" y="36" text-anchor="middle" fill="#e8c44a" font-size="16" font-weight="700">AP: куда ведёт ручка</text>
+    <rect x="40" y="56" width="200" height="56" rx="10" fill="#2a2408" stroke="#e8c44a"/>
+    <text x="140" y="90" text-anchor="middle" fill="#e8c44a" font-size="14">пикер  громкость</text>
+    <path d="M140 112 L140 140" stroke="#e8c44a" stroke-width="2"/>
+    <text x="150" y="136" fill="#c4a070" font-size="12">долгое → клик</text>
+    <rect x="40" y="148" width="60" height="44" rx="8" fill="#2a1a10" stroke="#ff8c00"/>
+    <text x="70" y="176" text-anchor="middle" fill="#ff8c00" font-size="12">FM</text>
+    <rect x="110" y="148" width="60" height="44" rx="8" fill="#2a1a10" stroke="#ff8c00"/>
+    <text x="140" y="176" text-anchor="middle" fill="#ff8c00" font-size="12">BT</text>
+    <rect x="180" y="148" width="60" height="44" rx="8" fill="#2a1a10" stroke="#ff8c00"/>
+    <text x="210" y="176" text-anchor="middle" fill="#ff8c00" font-size="12">SD</text>
+
+    <rect x="300" y="56" width="230" height="190" rx="10" fill="#2a1a10" stroke="#ff8c00"/>
+    <text x="415" y="82" text-anchor="middle" fill="#ff8c00" font-size="14" font-weight="700">FM / BT</text>
+    <text x="320" y="110" fill="#f4e6d0" font-size="13">крутить = громкость</text>
+    <text x="320" y="132" fill="#f4e6d0" font-size="13">клик = play/pause</text>
+    <text x="320" y="154" fill="#f4e6d0" font-size="13">долгое = карусель кнопок</text>
+    <text x="320" y="176" fill="#f4e6d0" font-size="13">клик = кнопка / параметр</text>
+    <text x="320" y="198" fill="#f4e6d0" font-size="13">долгое = снова громкость</text>
+    <text x="320" y="220" fill="#6ea8fe" font-size="13">2 клика = пикер</text>
+
+    <rect x="560" y="56" width="230" height="190" rx="10" fill="#2a1a10" stroke="#33cc66"/>
+    <text x="675" y="82" text-anchor="middle" fill="#33cc66" font-size="14" font-weight="700">SD-USB</text>
+    <text x="580" y="110" fill="#f4e6d0" font-size="13">крутить = громкость</text>
+    <text x="580" y="132" fill="#f4e6d0" font-size="13">клик = play/pause</text>
+    <text x="580" y="154" fill="#f4e6d0" font-size="13">долгое = листать треки</text>
+    <text x="580" y="176" fill="#f4e6d0" font-size="13">клик = этот трек</text>
+    <text x="580" y="198" fill="#f4e6d0" font-size="13">долгое = снова громкость</text>
+    <text x="580" y="220" fill="#6ea8fe" font-size="13">2 клика = пикер</text>
+
+    <rect x="820" y="56" width="230" height="190" rx="10" fill="#2a1a10" stroke="#6ea8fe"/>
+    <text x="935" y="82" text-anchor="middle" fill="#6ea8fe" font-size="14" font-weight="700">везде в AP</text>
+    <text x="840" y="118" fill="#f4e6d0" font-size="13">HOME тач = пикер</text>
+    <text x="840" y="144" fill="#f4e6d0" font-size="13">−  полоска  +  громкость</text>
+    <text x="840" y="170" fill="#f4e6d0" font-size="13">бегущая строка сверху</text>
+    <text x="840" y="196" fill="#f4e6d0" font-size="13">VU справа, от низа до ½</text>
+  </svg>
+</section>
+
+<footer>NecRadio-IDF-USB · файл на диске, интернет не нужен. Обычный режим и AP — разные карты ручки, специально.</footer>
+</body>
+</html>
