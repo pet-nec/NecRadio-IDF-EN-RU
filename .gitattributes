@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# cmd.exe needs CRLF even when Git would otherwise check the file out as LF.
+*.bat text eol=crlf
+*.ps1 text eol=crlf
