@@ -57,7 +57,7 @@ The display and web interface language is chosen in the flasher (`Z-Flash.bat`, 
 
 Образ один на плату и язык. Пины, тип экрана DevKit и галочки пишутся в память радио (раздел `nvs`, пространство `kit`, ключ `cfg`). Голос вшит при сборке, оба языка в раздел 3 МБ не входят, поэтому у английского отдельный файл: `NecRadio-update-en.bin` и `NecRadio-devkit-update-en.bin`. Русские имена прежние (`NecRadio-update.bin`, `NecRadio-devkit-update.bin`), уже прошитые радио продолжают обновляться. Если в адресе обновления указан файл релиза GitHub из этих четырёх, радио само подставляет файл своей платы и своего языка. Адрес папки на компьютере и любой другой файл не меняются. Плата BT-компаньон (не S3) в эту страницу не входит: для неё по-прежнему `Z-Flash.bat`.
 
-Один раз в репозитории: **Settings → Pages → Build and deployment → Source: GitHub Actions**. После этого push в `main` (и тег `v1.2.3`) сам выкладывает страницу и образы. Пока источник не переключён, страница по ссылке пустая.
+Один раз в репозитории: **Settings → Pages → Build and deployment → Source: GitHub Actions**. После этого push в `main` (и тег `v2.2`) сам выкладывает страницу и образы. Пока источник не переключён, страница по ссылке пустая.
 
 ## Browser flashing
 
@@ -72,22 +72,32 @@ Chrome or Edge (Firefox has no Web Serial) and a USB data cable. ESP-IDF and a c
 
 There is one image per board and language. Pins, the DevKit panel and the checkboxes are written into the radio (the `nvs` partition, namespace `kit`, key `cfg`). The voice is chosen at build time, and both languages do not fit the 3 MB app slot, so English is a separate file: `NecRadio-update-en.bin` and `NecRadio-devkit-update-en.bin`. The Russian names stay `NecRadio-update.bin` and `NecRadio-devkit-update.bin`, so radios already in use keep updating. If the saved update address is one of those four GitHub release files, the radio requests the file for its own board and language. A folder on a PC, and any other filename, is left as saved. The BT companion board (not an S3) is not on this page; `Z-Flash.bat` still flashes that.
 
-Once, in the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**. After that, a push to `main` (and a `v1.2.3` tag) publishes the page and the images. Until the source is switched, the link above is empty.
+Once, in the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**. After that, a push to `main` (and a `v2.2` tag) publishes the page and the images. Until the source is switched, the link above is empty.
 
 The English voice clips (`data/en/`, `components/player/clips/en/`: hello, net_lost, net_ok, doorbell) were generated with Coqui XTTS-v2 and are under the Coqui Public Model License (non-commercial use). The firmware embeds the set for the build language (`NR_LANG_EN`): both sets do not fit the 3 MB app partition.
 
+## Как опубликовать с компьютера
+
+В корне лежит `publish.bat`. Один раз, в папке проекта, выполните `git pull`. Дальше достаточно двойного щелчка по `publish.bat`.
+
+Файл показывает, что изменилось, спрашивает короткое описание, подтягивает `main`, делает коммит и отправляет его на GitHub. Actions после этого собирает прошивку и обновляет страницу https://pet-nec.github.io/NecRadio-IDF-EN-RU/ .
+
+Номер версии можно не вводить: тогда релиза не будет, страница и сборка всё равно обновятся. Если ввести номер, например `2.2` или `2.2.0`, файл запишет его в `CMakeLists.txt` и в `FW_VERSION`, отправит этот коммит и поставит тег `v2.2`. По тегу `v2.2` или `v2.2.0` Actions сам создаёт релиз **latest**. Уже существующий тег файл не перезаписывает. Токен из `tools/github_release/publish_release.ps1` для этого не нужен и не читается: релиз собирает GitHub.
+
+Сейчас на GitHub нет тегов и релизов. Номер `2.1` в исходниках — запасной, для сборки на компьютере без тега.
+
 ## Публикация новой версии
 
-Номер версии — это git-тег. Тег `v1.2.3` собирается в GitHub Actions на ESP-IDF 5.5.6 и становится релизом **latest** с версией `1.2.3` внутри прошивки (её показывает страница обновления и экран загрузки). Сборка на компьютере через `Прошить.bat` по-прежнему ставит версию `2.1`, пока тег не задан.
+Номер версии — это git-тег. Тег `v2.2` или `v2.2.0` собирается в GitHub Actions на ESP-IDF 5.5.6 и становится релизом **latest** с той же версией внутри прошивки (её показывает страница обновления и экран загрузки). Сборка на компьютере через `Прошить.bat` ставит номер из `CMakeLists.txt` и `FW_VERSION` (сейчас `2.1`). `publish.bat` меняет этот номер, когда вы вводите версию релиза.
 
 Радио само сравнивает не номер, а контрольную сумму ELF: новый `NecRadio-update.bin` в latest оно предложит установить.
 
 ```
-git tag v1.2.3
-git push origin v1.2.3
+git tag v2.2
+git push origin v2.2
 ```
 
-Каждый push и pull request проверяет сборку. Push в `main` ещё выкладывает страницу прошивки. Релиз появляется сам, только из тега вида `v1.2.3`. Репозиторий должен быть публичным, иначе радио не скачает файл.
+Каждый push и pull request проверяет сборку. Push в `main` ещё выкладывает страницу прошивки. Релиз появляется сам, только из тега вида `v2.2` или `v2.2.0`. Репозиторий должен быть публичным, иначе радио не скачает файл.
 
 В релизе:
 
@@ -103,16 +113,18 @@ git push origin v1.2.3
 
 ## Publishing a new version
 
-The version number is the git tag. Tag `v1.2.3` is built on GitHub Actions with ESP-IDF 5.5.6 and published as the **latest** release, with version `1.2.3` inside the firmware (shown on the update page and the boot screen). A build on the PC via `Прошить.bat` still uses version `2.1` until a tag is set.
+Double-click `publish.bat` in the project folder (after one `git pull` the first time). It commits local changes, pushes `main`, and rebuilds the firmware and the site. A version such as `2.2` also writes that number into the source and pushes tag `v2.2`, which is what makes GitHub Actions publish a **latest** release. The old `publish_release.ps1` uploads one local file with a token; `publish.bat` does not read that token.
+
+The version number is the git tag. Tag `v2.2` or `v2.2.0` is built on GitHub Actions with ESP-IDF 5.5.6 and published as the **latest** release, with that version inside the firmware (shown on the update page and the boot screen). A build on the PC via `Прошить.bat` uses the number in `CMakeLists.txt` and `FW_VERSION` (currently `2.1`). `publish.bat` updates that number when you enter a release version.
 
 The radio does not compare that number. It compares the ELF checksum, so a new `NecRadio-update.bin` on latest is offered as an update.
 
 ```
-git tag v1.2.3
-git push origin v1.2.3
+git tag v2.2
+git push origin v2.2
 ```
 
-Every push and pull request checks that the firmware builds. A push to `main` also publishes the flash page. A release is created only from a tag shaped like `v1.2.3`. The repository has to be public, or the radio cannot download the file.
+Every push and pull request checks that the firmware builds. A push to `main` also publishes the flash page. A release is created only from a tag shaped like `v2.2` or `v2.2.0`. The repository has to be public, or the radio cannot download the file.
 
 A release contains:
 

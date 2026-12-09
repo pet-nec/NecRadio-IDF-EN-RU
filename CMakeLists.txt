@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # Version stored in esp_app_desc (the update page shows it as cur_ver / ver).
-# A PC build keeps 2.1. tools/ci/build_firmware.sh sets NECRADIO_VERSION from the
-# Git tag (v1.2.3 -> 1.2.3) so a GitHub release matches the tag. The radio decides
-# that an update exists by ELF SHA-256, not by comparing these strings.
+# A PC build keeps the number below. publish.bat updates it for a release.
+# tools/ci/build_firmware.sh sets NECRADIO_VERSION from the Git tag (v2.2 or
+# v2.2.0) so a GitHub release matches the tag. The radio decides that an update
+# exists by ELF SHA-256, not by comparing these strings.
 if(DEFINED ENV{NECRADIO_VERSION} AND NOT "$ENV{NECRADIO_VERSION}" STREQUAL "")
     set(PROJECT_VER "$ENV{NECRADIO_VERSION}")
     string(REGEX REPLACE "^v" "" PROJECT_VER "${PROJECT_VER}")

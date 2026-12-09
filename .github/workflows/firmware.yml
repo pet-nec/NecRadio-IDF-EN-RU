@@ -1,6 +1,6 @@
 # JC3248 and ESP32-S3 DevKit firmware. Every push and pull request builds the
 # images flash.ps1 would, plus the pieces the browser flasher writes.
-# A version tag v1.2.3 also publishes a GitHub Release marked latest.
+# A version tag v2.2 or v2.2.0 also publishes a GitHub Release marked latest.
 # Radios already download NecRadio-update.bin from
 # https://github.com/<owner>/<repo>/releases/latest/download/NecRadio-update.bin
 # The browser cannot fetch that URL (the asset host sends no CORS header), so the
@@ -68,9 +68,9 @@ jobs:
           release=false
           tag=""
           version=""
-          # v1.2.3 only. The leading v is not part of the version the radio shows
+          # v2.2 or v2.2.0. The leading v is not part of the version the radio shows
           # (the update log already prints "v%s").
-          if [[ "${GITHUB_REF}" =~ ^refs/tags/(v([0-9]+\.[0-9]+\.[0-9]+))$ ]]; then
+          if [[ "${GITHUB_REF}" =~ ^refs/tags/(v([0-9]+\.[0-9]+(\.[0-9]+)?))$ ]]; then
             release=true
             tag="${BASH_REMATCH[1]}"
             version="${BASH_REMATCH[2]}"
