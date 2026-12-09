@@ -29,7 +29,16 @@
  * OTA web                   web/ota                       TODO
  */
 
+/* fw_version.h is written by tools/ci/build_firmware.sh for a tagged release.
+ * A PC build has no such file and stays on 2.1. */
+#if defined(__has_include)
+#  if __has_include("fw_version.h")
+#    include "fw_version.h"
+#  endif
+#endif
+#ifndef FW_VERSION
 #define FW_VERSION "2.1"
+#endif
 
 typedef enum {
     SRC_STREAM = 0,
