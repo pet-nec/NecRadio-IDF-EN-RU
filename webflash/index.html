@@ -1,10 +1,134 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-<meta charset="utf-8">
-<title>NecRadio веб-прошивальщик</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NecRadio — прошивка из браузера</title>
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<p>Рабочая страница: папка <b>NecRadio Universal</b>, файл <code>webflash\index.html</code>. Запусти там <code>webflash.bat</code>.</p>
+  <header class="top">
+    <div>
+      <p class="mark">NecRadio</p>
+      <h1 data-i18n="title">Прошивка из браузера</h1>
+      <p class="lede" data-i18n="lede">Chrome или Edge, кабель USB. ESP-IDF и исходники не нужны: страница записывает готовую прошивку и ваши настройки.</p>
+    </div>
+    <div class="lang" role="group" aria-label="Language">
+      <button type="button" id="lang-ru" class="on">Русский</button>
+      <button type="button" id="lang-en">English</button>
+    </div>
+  </header>
+
+  <p id="no-serial" class="banner" hidden data-i18n="noSerial">Этот браузер не умеет прошивать по USB. Откройте страницу в Chrome или Edge.</p>
+
+  <ol class="steps">
+    <li data-i18n="s1">Нужен Chrome или Edge и кабель с данными, не только зарядкой.</li>
+    <li data-i18n="s2">Если порт не появляется: зажмите BOOT, нажмите и отпустите RST (или переподключите USB), отпустите BOOT. Так нужно, когда прошивка держит USB как флешку.</li>
+    <li data-i18n="s3">Выберите плату и настройки. Язык этой страницы — язык экрана и веб-страницы радио.</li>
+    <li data-i18n="s4">Нажмите «Прошить» и в окне браузера выберите порт (USB JTAG, CP210, CH340).</li>
+    <li data-i18n="s5">Не отключайте кабель, пока полоска не дойдёт до конца. Это несколько минут.</li>
+    <li data-i18n="s6">Готово. Если настройки записаны заново, телефон подключается к Wi‑Fi NecRadio-Setup (без пароля) и открывает http://192.168.4.1</li>
+  </ol>
+
+  <form id="cfg" autocomplete="off">
+    <section>
+      <h2 data-i18n="board">1. Плата</h2>
+      <div class="choices">
+        <label><input type="radio" name="board" value="jc3248" checked> JC3248W535EN</label>
+        <label><input type="radio" name="board" value="devkit"> ESP32-S3 DevKit</label>
+      </div>
+      <p class="hint" data-i18n="boardHint">Образ рассчитан на ESP32-S3 с octal PSRAM и флешем 16 МБ, как прошивальщик на компьютере. JC3248 — экран на плате. DevKit — внешний SPI-экран.</p>
+    </section>
+
+    <section id="sec-display">
+      <h2 data-i18n="display">2. Дисплей</h2>
+      <label class="row">
+        <span data-i18n="panel">Панель</span>
+        <select id="display"></select>
+      </label>
+      <p id="disp-note" class="hint"></p>
+      <label class="check" id="invert-row"><input type="checkbox" id="invert"> <span data-i18n="invert">Инверсия цветов</span></label>
+      <p class="hint" data-i18n="invertHint">Если цвета как на негативе. Модули одного типа бывают разные. У JC3248 галочка не действует.</p>
+    </section>
+
+    <section>
+      <h2 data-i18n="dac">3. Внешний ЦАП</h2>
+      <div class="choices">
+        <label><input type="radio" name="dac" value="0" checked> <span data-i18n="no">Нет</span></label>
+        <label><input type="radio" name="dac" value="1"> <span data-i18n="yes">Да</span></label>
+      </div>
+      <p id="dac-note" class="hint"></p>
+    </section>
+
+    <section>
+      <h2 data-i18n="enc">4. Энкодер</h2>
+      <div class="choices">
+        <label><input type="radio" name="encoder" value="1" checked> <span data-i18n="yes">Да</span></label>
+        <label><input type="radio" name="encoder" value="0"> <span data-i18n="no">Нет</span></label>
+      </div>
+    </section>
+
+    <section>
+      <h2 data-i18n="mods">5. Модули</h2>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="fm" checked> FM</label>
+        <label class="check"><input type="checkbox" id="bt" checked> <span data-i18n="bt">BT-компаньон</span></label>
+        <label class="check"><input type="checkbox" id="usb"> <span data-i18n="usb">USB-флешка</span></label>
+      </div>
+      <p class="hint" data-i18n="modHint">FM — RDA5807 по I2C. BT — второй ESP32 по UART. USB выкл.: разъём остаётся портом компьютера. USB вкл.: флешка FAT32, порт пропадает, следующая прошивка только с BOOT + RST.</p>
+      <p id="usb-warn" class="banner" hidden data-i18n="usbWarn">После перезагрузки этот USB-порт исчезнет, пока не зажмёте BOOT.</p>
+    </section>
+
+    <section>
+      <h2 data-i18n="extra">6. Кнопки и ИК</h2>
+      <div class="row">
+        <label id="btn-count-label"><span data-i18n="btnCount">Кнопок</span>
+          <select id="buttons">
+            <option>0</option><option>1</option><option>2</option><option>3</option>
+          </select>
+        </label>
+        <label class="check" id="ir-label"><input type="checkbox" id="ir"> <span id="ir-text" data-i18n="ir">ИК-пульт NEC (VS1838)</span></label>
+      </div>
+      <div class="acts" id="acts"></div>
+      <p class="hint" data-i18n="btnHint">Кнопки только на DevKit: между GPIO и GND, подтяжка внутренняя. На JC3248 ИК-приёмник сидит на GPIO44.</p>
+      <label class="check" id="fmi2s-row"><input type="checkbox" id="fmI2s"> <span data-i18n="fmI2s">FM-звук в ЦАП по I2S (RDA5807FP)</span></label>
+      <p class="hint" data-i18n="fmI2sHint">Только чип RDA5807FP (у M нет I2S) и только DevKit. Выкл. — аналоговый выход, как у RDA5807M.</p>
+    </section>
+
+    <section id="sec-pins">
+      <h2 data-i18n="pins">Пины DevKit (GPIO)</h2>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="touch" checked> <span data-i18n="touch">Тач XPT2046</span></label>
+        <label class="check"><input type="checkbox" id="sd" checked> <span data-i18n="sd">SD-карта</span></label>
+        <label class="check"><input type="checkbox" id="sdBus"> <span data-i18n="sdBus">SD на своей шине SPI</span></label>
+      </div>
+      <p class="hint" data-i18n="sdHint">Без своей шины карта сидит на SPI экрана (общий SCK/MOSI/MISO, свой только CS). Своя шина — отдельные SCK/MOSI/MISO (SPI3).</p>
+      <div id="pin-grid" class="pins"></div>
+      <button type="button" id="pin-reset" data-i18n="pinReset">По умолчанию</button>
+    </section>
+
+    <section>
+      <h2 data-i18n="mem">Память</h2>
+      <div class="choices col">
+        <label><input type="radio" name="mem" id="write-settings" value="write" checked> <span data-i18n="writeSettings">Записать настройки выше. Сеть Wi‑Fi на радио сотрётся, её задают заново через NecRadio-Setup.</span></label>
+        <label><input type="radio" name="mem" id="keep" value="keep"> <span data-i18n="keepSettings">Оставить то, что уже лежит в радио (Wi‑Fi, пины, язык). Форма выше на плату не попадёт.</span></label>
+      </div>
+      <label class="check"><input type="checkbox" id="erase"> <span data-i18n="erase">Стереть всю флеш перед записью</span></label>
+      <p class="hint" data-i18n="eraseHint">Стирание убирает и пользовательский раздел, который обычная прошивка не трогает. Станции из образа всё равно записываются заново.</p>
+      <label class="check"><input type="checkbox" id="slow"> <span data-i18n="slow">Медленнее, но надёжнее (115200)</span></label>
+    </section>
+
+    <section class="go">
+      <p id="summary" class="summary"></p>
+      <button type="button" id="flash" data-i18n="flash">Прошить</button>
+      <progress id="bar" max="100" value="0"></progress>
+      <pre id="log" aria-live="polite"></pre>
+    </section>
+  </form>
+
+  <footer>
+    <p><span data-i18n="foot">Прошивка с этой страницы. Обновление уже прошитых радио по-прежнему качает NecRadio-update.bin из последнего релиза.</span> <span id="foot-ver"></span></p>
+  </footer>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

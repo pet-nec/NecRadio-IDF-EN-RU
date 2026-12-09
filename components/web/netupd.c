@@ -3,7 +3,12 @@
  * The .bin is either in a PC folder served over plain HTTP (tools/update_server) or on
  * the internet over HTTPS, e.g. a GitHub release asset
  * (https://github.com/<user>/<repo>/releases/latest/download/NecRadio-update.bin, which
- * answers with a 302 to the asset host). The radio reads only the first bytes of the .bin (image header + esp_app_desc_t) every few minutes and
+ * answers with a 302 to the asset host). If that saved address is a GitHub release
+ * of one of the four universal images, the fetch uses the file for this board and
+ * for g_kit.lang_en (NecRadio-update-en.bin / NecRadio-devkit-update-en.bin). Voice
+ * clips are chosen at build time, so an English radio must not install the Russian
+ * image. Any other address (a PC folder, a renamed file) is requested unchanged.
+ * The radio reads only the first bytes of the .bin (image header + esp_app_desc_t) every few minutes and
  * compares its ELF SHA-256 with the running program. A different build = "update
  * available"; the web page shows a banner and, on request, the radio downloads the file
  * and installs it into the other OTA slot, then reboots. Settings are not touched.
@@ -31,6 +36,7 @@
 #include "nvs.h"
 
 #include "app_cores.h"
+#include "board.h"
 #include "netupd.h"
 #include "player.h"
 #include "wifi_sta.h"
@@ -75,6 +81,98 @@ static int url_is_https(void)
     return strncasecmp(s_url, "https://", 8) == 0;
 }
 
+#if defined(NEC_BOARD_S3DEVKIT)
+#define NU_ASSET_RU "NecRadio-devkit-update.bin"
+#define NU_ASSET_EN "NecRadio-devkit-update-en.bin"
+#else
+#define NU_ASSET_RU "NecRadio-update.bin"
+#define NU_ASSET_EN "NecRadio-update-en.bin"
+#endif
+
+/* The four names CI publishes. Anything else, including a LAN copy of one of
+ * these names, is the user's file and is not rewritten. */
+static const char *const s_release_assets[] = {
+    "NecRadio-update.bin",
+    "NecRadio-update-en.bin",
+    "NecRadio-devkit-update.bin",
+    "NecRadio-devkit-update-en.bin",
+};
+
+static char s_fetch[320];
+
+static int ci_has(const char *s, const char *lit)
+{
+    size_t n = strlen(lit);
+    if (!n) {
+        return 0;
+    }
+    for (; *s; s++) {
+        size_t i = 0;
+        for (; i < n; i++) {
+            unsigned char a = (unsigned char)s[i];
+            unsigned char b = (unsigned char)lit[i];
+            if (!a) {
+                return 0;
+            }
+            if (a >= 'A' && a <= 'Z') {
+                a = (unsigned char)(a - 'A' + 'a');
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (unsigned char)(b - 'A' + 'a');
+            }
+            if (a != b) {
+                break;
+            }
+        }
+        if (i == n) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int is_release_asset(const char *name, size_t n)
+{
+    for (size_t i = 0; i < sizeof(s_release_assets) / sizeof(s_release_assets[0]); i++) {
+        if (strlen(s_release_assets[i]) == n && memcmp(name, s_release_assets[i], n) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* s_url stays what the user saved. s_fetch is what open_url requests. */
+static void prepare_fetch_url(void)
+{
+    snprintf(s_fetch, sizeof(s_fetch), "%s", s_url);
+    if (!s_url[0] || !ci_has(s_url, "github.com") || !ci_has(s_url, "/releases/") ||
+        !ci_has(s_url, "/download/")) {
+        return;
+    }
+    const char *slash = strrchr(s_url, '/');
+    if (!slash || !slash[1]) {
+        return;
+    }
+    const char *name = slash + 1;
+    size_t namelen = strcspn(name, "?#");
+    if (!is_release_asset(name, namelen)) {
+        return;
+    }
+    const char *want = g_kit.lang_en ? NU_ASSET_EN : NU_ASSET_RU;
+    if (strlen(want) == namelen && memcmp(name, want, namelen) == 0) {
+        return;
+    }
+    size_t prefix = (size_t)(name - s_url);
+    const char *suffix = name + namelen;
+    if (prefix + strlen(want) + strlen(suffix) + 1 > sizeof(s_fetch)) {
+        return;
+    }
+    memcpy(s_fetch, s_url, prefix);
+    memcpy(s_fetch + prefix, want, strlen(want));
+    memcpy(s_fetch + prefix + strlen(want), suffix, strlen(suffix) + 1);
+    ESP_LOGI(TAG, "GitHub release file for this kit: %s", want);
+}
+
 static void url_load(void)
 {
     nvs_handle_t h;
@@ -90,8 +188,9 @@ static void url_load(void)
 
 static esp_http_client_handle_t open_url(int64_t *len)
 {
+    prepare_fetch_url();
     esp_http_client_config_t cfg = {
-        .url = s_url,
+        .url = s_fetch,
         .timeout_ms = 10000,
         .buffer_size = 4096,     /* GitHub's redirect Location is a ~1 KB signed URL */
         .buffer_size_tx = 3072,  /* ... and it goes into the next request line */
