@@ -50,7 +50,7 @@ jobs:
   build:
     name: Build ESP-IDF 5.5.6
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     permissions:
       contents: write
     outputs:
@@ -107,22 +107,27 @@ jobs:
           cat > "$notes_file" << EOF
           NecRadio ${VERSION} for JC3248 and ESP32-S3 DevKit, ESP-IDF 5.5.6.
 
-          - NecRadio-update.bin — веб-обновление JC3248. Адрес в радио не меняется: releases/latest/download/NecRadio-update.bin. Универсальный образ: пины, экран, опции и язык радио берёт из своей памяти.
-          - NecRadio-full.bin — полная прошивка JC3248 (загрузчик, таблица разделов, приложение, SPIFFS). Записать с адреса 0x0.
-          - NecRadio-devkit-update.bin — то же для ESP32-S3 DevKit: панель и пины из памяти радио.
+          - NecRadio-update.bin — веб-обновление JC3248, русская речь. Адрес в радио не меняется: releases/latest/download/NecRadio-update.bin.
+          - NecRadio-update-en.bin — то же для английского. Голос вшит при сборке: оба языка в раздел 3 МБ не входят. Английское радио само подставляет -en, если в адресе файл релиза GitHub.
+          - NecRadio-full.bin / NecRadio-full-en.bin — полная прошивка JC3248 (русский / английский). Записать с адреса 0x0.
+          - NecRadio-devkit-update.bin / NecRadio-devkit-update-en.bin — то же для ESP32-S3 DevKit.
           - bootloader.bin, partition-table.bin, spiffs.bin — части, из которых страница прошивки собирает полную запись. Сама страница: https://pet-nec.github.io/NecRadio-IDF-EN-RU/
 
           NecRadio ${VERSION} for the JC3248 and an ESP32-S3 DevKit, ESP-IDF 5.5.6.
 
-          - NecRadio-update.bin — JC3248 web/OTA update. The radio keeps using releases/latest/download/NecRadio-update.bin. Universal image: pins, panel, options and language come from the radio's own memory.
-          - NecRadio-full.bin — full JC3248 image (bootloader, partition table, app, SPIFFS). Flash at address 0x0.
-          - NecRadio-devkit-update.bin — the same for an ESP32-S3 DevKit: panel and pins come from the radio's memory.
+          - NecRadio-update.bin — JC3248 web/OTA update, Russian voice. The radio keeps using releases/latest/download/NecRadio-update.bin.
+          - NecRadio-update-en.bin — the same with English voice. The clips are chosen at build time: both languages do not fit the 3 MB app slot. An English radio rewrites a GitHub release filename to the -en asset.
+          - NecRadio-full.bin / NecRadio-full-en.bin — full JC3248 image (Russian / English). Flash at address 0x0.
+          - NecRadio-devkit-update.bin / NecRadio-devkit-update-en.bin — the same for an ESP32-S3 DevKit.
           - bootloader.bin, partition-table.bin, spiffs.bin — pieces the flash page assembles into a full write. The page itself: https://pet-nec.github.io/NecRadio-IDF-EN-RU/
           EOF
           assets=(
             dist/NecRadio-update.bin
+            dist/NecRadio-update-en.bin
             dist/NecRadio-full.bin
+            dist/NecRadio-full-en.bin
             dist/NecRadio-devkit-update.bin
+            dist/NecRadio-devkit-update-en.bin
             dist/bootloader.bin
             dist/partition-table.bin
             dist/spiffs.bin
@@ -172,7 +177,8 @@ jobs:
           cp -a webflash/vendor site/vendor
           cp dist/firmware.json site/firmware.json
           cp dist/bootloader.bin dist/partition-table.bin dist/spiffs.bin \
-            dist/NecRadio-update.bin dist/NecRadio-devkit-update.bin site/firmware/
+            dist/NecRadio-update.bin dist/NecRadio-update-en.bin \
+            dist/NecRadio-devkit-update.bin dist/NecRadio-devkit-update-en.bin site/firmware/
           python3 - << 'PY'
           import json
           from pathlib import Path

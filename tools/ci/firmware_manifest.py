@@ -117,7 +117,12 @@ def build_manifest(args):
         raise SystemExit("partition-table.bin does not start with 0xAA 0x50")
     if len(spiffs) > rows["spiffs"]["size"]:
         raise SystemExit("spiffs.bin is larger than the spiffs partition")
-    for name in ("NecRadio-update.bin", "NecRadio-devkit-update.bin"):
+    for name in (
+        "NecRadio-update.bin",
+        "NecRadio-update-en.bin",
+        "NecRadio-devkit-update.bin",
+        "NecRadio-devkit-update-en.bin",
+    ):
         app = (dist / name).read_bytes()
         if not app or app[0] != 0xE9:
             raise SystemExit(f"{name} is not an app image")
@@ -128,7 +133,9 @@ def build_manifest(args):
         "partition": dist / "partition-table.bin",
         "spiffs": dist / "spiffs.bin",
         "jc3248": dist / "NecRadio-update.bin",
+        "jc3248en": dist / "NecRadio-update-en.bin",
         "devkit": dist / "NecRadio-devkit-update.bin",
+        "devkiten": dist / "NecRadio-devkit-update-en.bin",
     }
     manifest = {
         "ready": True,

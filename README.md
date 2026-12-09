@@ -55,7 +55,7 @@ The display and web interface language is chosen in the flasher (`Z-Flash.bat`, 
 3. «Прошить» и в окне браузера выберите порт. Не отключайте кабель, пока запись не кончится.
 4. Если настройки записаны заново, телефон подключается к Wi‑Fi **NecRadio-Setup** (без пароля) и открывает http://192.168.4.1 . «Оставить то, что уже лежит в радио» не трогает Wi‑Fi и старый набор пинов. «Стереть всю флеш» очищает и пользовательский раздел.
 
-Образ один на плату. Пины, тип экрана DevKit, язык и галочки пишутся в память радио (раздел `nvs`, пространство `kit`, ключ `cfg`) вместе с универсальной прошивкой: та же, что радио само скачивает как `NecRadio-update.bin`. Отдельной сборки на каждую галочку нет. Плата BT-компаньон (не S3) в эту страницу не входит: для неё по-прежнему `Z-Flash.bat`.
+Образ один на плату и язык. Пины, тип экрана DevKit и галочки пишутся в память радио (раздел `nvs`, пространство `kit`, ключ `cfg`). Голос вшит при сборке, оба языка в раздел 3 МБ не входят, поэтому у английского отдельный файл: `NecRadio-update-en.bin` и `NecRadio-devkit-update-en.bin`. Русские имена прежние (`NecRadio-update.bin`, `NecRadio-devkit-update.bin`), уже прошитые радио продолжают обновляться. Если в адресе обновления указан файл релиза GitHub из этих четырёх, радио само подставляет файл своей платы и своего языка. Адрес папки на компьютере и любой другой файл не меняются. Плата BT-компаньон (не S3) в эту страницу не входит: для неё по-прежнему `Z-Flash.bat`.
 
 Один раз в репозитории: **Settings → Pages → Build and deployment → Source: GitHub Actions**. После этого push в `main` (и тег `v1.2.3`) сам выкладывает страницу и образы. Пока источник не переключён, страница по ссылке пустая.
 
@@ -70,7 +70,7 @@ Chrome or Edge (Firefox has no Web Serial) and a USB data cable. ESP-IDF and a c
 3. Press Flash and pick the port in the browser window. Leave the cable in until the write finishes.
 4. If settings were written, join Wi‑Fi **NecRadio-Setup** (no password) and open http://192.168.4.1 . "Keep what is already stored" leaves Wi‑Fi and the previous pins alone. "Erase the whole flash" also clears the user area.
 
-There is one image per board. Pins, the DevKit panel, language and the checkboxes are written into the radio (the `nvs` partition, namespace `kit`, key `cfg`) together with the universal firmware: the same file a radio downloads as `NecRadio-update.bin`. There is no separate build for every checkbox. The BT companion board (not an S3) is not on this page; `Z-Flash.bat` still flashes that.
+There is one image per board and language. Pins, the DevKit panel and the checkboxes are written into the radio (the `nvs` partition, namespace `kit`, key `cfg`). The voice is chosen at build time, and both languages do not fit the 3 MB app slot, so English is a separate file: `NecRadio-update-en.bin` and `NecRadio-devkit-update-en.bin`. The Russian names stay `NecRadio-update.bin` and `NecRadio-devkit-update.bin`, so radios already in use keep updating. If the saved update address is one of those four GitHub release files, the radio requests the file for its own board and language. A folder on a PC, and any other filename, is left as saved. The BT companion board (not an S3) is not on this page; `Z-Flash.bat` still flashes that.
 
 Once, in the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**. After that, a push to `main` (and a `v1.2.3` tag) publishes the page and the images. Until the source is switched, the link above is empty.
 
@@ -91,9 +91,10 @@ git push origin v1.2.3
 
 В релизе:
 
-- `NecRadio-update.bin` — тот же адрес, что уже в радио: `https://github.com/<пользователь>/<репозиторий>/releases/latest/download/NecRadio-update.bin`. Это универсальный образ, как кнопка «Собрать bin для обновления»: пины, экран, опции и язык берутся из памяти радио (их записала полная прошивка). Отдельные файлы RU и EN этот адрес бы сломали, поэтому их нет.
-- `NecRadio-full.bin` — полная прошивка для новой платы JC3248 (загрузчик, таблица разделов, приложение, SPIFFS). Писать с адреса `0x0`. Настройки — текущие для JC3248 в репозитории: язык из `flash_settings.json` (русский), FM, BT, USB-флешка, ИК на GPIO44; внешний ЦАП и энкодер — как в `kit_config.h`.
-- `NecRadio-devkit-update.bin` — универсальный образ ESP32-S3 DevKit. Панель и пины этот файл не зашивает: их пишет страница из браузера.
+- `NecRadio-update.bin` — тот же адрес, что уже в радио: `https://github.com/<пользователь>/<репозиторий>/releases/latest/download/NecRadio-update.bin`. Универсальный образ JC3248 с русской речью. Пины, экран, опции и язык текста берутся из памяти радио. Голос — русский, он вшит при сборке.
+- `NecRadio-update-en.bin` — тот же образ с английской речью. Английское радио, у которого в адресе один из четырёх файлов релиза, скачивает его само.
+- `NecRadio-full.bin` / `NecRadio-full-en.bin` — полная прошивка JC3248 (русский / английский): загрузчик, таблица разделов, приложение, SPIFFS. Писать с адреса `0x0`.
+- `NecRadio-devkit-update.bin` / `NecRadio-devkit-update-en.bin` — универсальные образы ESP32-S3 DevKit, русская и английская речь. Панель и пины пишет страница из браузера.
 - `bootloader.bin`, `partition-table.bin`, `spiffs.bin` — части полной записи. Страница берёт их не из релиза (у файла релиза нет заголовка CORS), а с GitHub Pages, из той же сборки.
 
 Звуки `hello`, `net_lost`, `net_ok` и `doorbell` лежат в репозитории (русский и английский наборы). В сборку попадает набор из `NR_LANG_EN`, см. раздел «Язык / Language».
@@ -115,9 +116,10 @@ Every push and pull request checks that the firmware builds. A push to `main` al
 
 A release contains:
 
-- `NecRadio-update.bin` — the address already set on the radio: `https://github.com/<user>/<repo>/releases/latest/download/NecRadio-update.bin`. This is the universal image, same as "Build update bin": pins, panel, options and language come from the radio's memory (written there by a full flash). Separate RU and EN files would break that address, so there is one file.
-- `NecRadio-full.bin` — full image for a new JC3248 (bootloader, partition table, app, SPIFFS). Flash at `0x0`. Settings are the JC3248 ones committed in the repo: language from `flash_settings.json` (Russian), FM, BT, USB drive, IR on GPIO44; external DAC and encoder as in `kit_config.h`.
-- `NecRadio-devkit-update.bin` — universal image for an ESP32-S3 DevKit. That file does not bake in the panel or the pins; the browser page writes them.
+- `NecRadio-update.bin` — the address already set on the radio: `https://github.com/<user>/<repo>/releases/latest/download/NecRadio-update.bin`. Universal JC3248 image with Russian voice. Pins, panel, options and the on-screen language come from the radio's memory. The voice is Russian, chosen when the image was built.
+- `NecRadio-update-en.bin` — the same image with English voice. An English radio whose address is one of the four release files downloads this by itself.
+- `NecRadio-full.bin` / `NecRadio-full-en.bin` — full JC3248 image (Russian / English): bootloader, partition table, app, SPIFFS. Flash at `0x0`.
+- `NecRadio-devkit-update.bin` / `NecRadio-devkit-update-en.bin` — universal ESP32-S3 DevKit images, Russian and English voice. The browser page writes the panel and the pins.
 - `bootloader.bin`, `partition-table.bin`, `spiffs.bin` — pieces of a full write. The page does not download these from the release (a release file has no CORS header). It loads the copies GitHub Pages got from the same build.
 
 The `hello`, `net_lost`, `net_ok` and `doorbell` clips are in the repository (Russian and English). The build embeds the `NR_LANG_EN` set; see Language above.

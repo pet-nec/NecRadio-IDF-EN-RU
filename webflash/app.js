@@ -124,8 +124,8 @@ const STR = {
     slow: ['Медленнее, но надёжнее (115200)', 'Slower, more reliable (115200)'],
     flash: ['Прошить', 'Flash'],
     foot: [
-        'Прошивка с этой страницы. Обновление уже прошитых радио по-прежнему качает NecRadio-update.bin из последнего релиза.',
-        'Firmware from this page. Radios that are already flashed still download NecRadio-update.bin from the latest release.',
+        'Прошивка с этой страницы. Русский образ — NecRadio-update.bin, английский — NecRadio-update-en.bin (у DevKit в имени есть devkit). Голос вшит в образ: оба языка в 3 МБ не входят.',
+        'Firmware from this page. Russian is NecRadio-update.bin, English is NecRadio-update-en.bin (DevKit names include devkit). The voice is built into the image: both languages do not fit in 3 MB.',
     ],
     pinRange: ['{name}: GPIO{gpio} вне 0…48', '{name}: GPIO{gpio} is outside 0…48'],
     pinTaken: ['{name}: GPIO{gpio} занят ({why})', '{name}: GPIO{gpio} is taken ({why})'],
@@ -534,7 +534,8 @@ async function collectFiles(ch) {
         throw new Error(L('notReady'));
     }
     const spec = manifest.files;
-    const key = ch.board === 'devkit' ? 'devkit' : 'jc3248';
+    const boardKey = ch.board === 'devkit' ? 'devkit' : 'jc3248';
+    const key = ch.lang === 'en' ? `${boardKey}en` : boardKey;
     const [boot, part, app, spiffs] = await Promise.all([
         fetchBin(spec.bootloader, 'bootloader'),
         fetchBin(spec.partition, 'partition'),
