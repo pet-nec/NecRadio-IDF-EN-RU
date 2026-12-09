@@ -1,6 +1,9 @@
 build/
 sdkconfig
 sdkconfig.old
+# Other ESP-IDF leftovers. sdkconfig.defaults is the project's settings and stays.
+sdkconfig.*
+!sdkconfig.defaults
 managed_components/
 dependencies.lock
 .vscode/settings.json
@@ -12,6 +15,22 @@ pre-parity-*.bin
 /NecRadio-IDF-EN-RU/
 /bin/
 /dist/
+/*.bin
+/*.elf
+/*.map
+
+# The publisher token lives in the user profile, never in this tree.
+# publish.bat does not read it. publish_release.ps1 only points at that path.
+.necradio_github_token
+*.token
+.env
+.env.*
+tools/github_release/github_repo.txt
+
+# Windows junk from a double-click in Explorer.
+Thumbs.db
+ehthumbs.db
+Desktop.ini
 components/app/include/fw_version.h
 *.mp3
 *.log

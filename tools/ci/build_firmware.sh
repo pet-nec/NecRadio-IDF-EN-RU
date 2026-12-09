@@ -103,7 +103,7 @@ if [[ -n "$ver" ]]; then
     echo "Firmware version ${ver}"
 else
     rm -f "$fw_header"
-    echo "Firmware version 2.1 (source default)"
+    echo "Firmware version: source default (CMakeLists.txt / FW_VERSION, no release tag)"
 fi
 
 kit="components/board/include/kit_config.h"
