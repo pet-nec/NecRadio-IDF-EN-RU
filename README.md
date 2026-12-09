@@ -13,6 +13,8 @@
 
 ## Сборка
 
+Ссылка на прошивальщик https://pet-nec.github.io/NecRadio-IDF-EN-RU/
+
 Нужен установленный [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/get-started/windows-setup.html) 5.3+.
 
 Проще всего: `Z-Flash.bat` (сборка + прошивка). Только сборка, из любой папки и с любого диска:
