@@ -57,3 +57,4 @@ components/app/include/fw_version.h
 
 # Local-only publish helper
 publish.bat
+release.bat
