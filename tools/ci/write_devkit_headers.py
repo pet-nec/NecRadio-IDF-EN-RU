@@ -70,7 +70,11 @@ KIT_TEXT = """#pragma once
 #define KIT_ROTATE180 0
 #define KIT_TOUCH180 0
 
-/* extra buttons to GND (0..3) and NEC IR remote, see components/hwextra */
+/* extra buttons to GND (0..3) and NEC IR remote, see components/hwextra.
+ * Pins match board_s3devkit.h. They apply only when NVS has no kit. */
+#define HW_BTN1 16
+#define HW_BTN2 17
+#define HW_BTN3 48
 #define HW_BTN_COUNT 0
 #define HW_BTN1_ACT UI_RC_PREV
 #define HW_BTN2_ACT UI_RC_PLAYPAUSE

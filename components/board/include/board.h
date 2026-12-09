@@ -16,3 +16,5 @@
 void board_init(void);
 const char *board_name(void);
 void board_rgb_set(uint8_t r, uint8_t g, uint8_t b);
+/* 1 when a fitted button is on the RGB LED pin, so the LED must stay off. */
+int board_rgb_yields_to_button(void);

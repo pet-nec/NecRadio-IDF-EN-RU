@@ -80,8 +80,8 @@ $PinDefs = @(
     @{ Key = 'BT_UART_TX';   Title = 'BT TX (пин TX)'; Def = 43; Grp = 'bt' },
     @{ Key = 'BT_UART_RX';   Title = 'BT RX (пин RX)'; Def = 44; Grp = 'bt' },
     @{ Key = 'HW_BTN1';      Title = 'Кнопка 1';       Def = 16; Grp = 'b1' },
-    @{ Key = 'HW_BTN2';      Title = 'Кнопка 2';       Def = 39; Grp = 'b2' },
-    @{ Key = 'HW_BTN3';      Title = 'Кнопка 3';       Def = 47; Grp = 'b3' },
+    @{ Key = 'HW_BTN2';      Title = 'Кнопка 2';       Def = 17; Grp = 'b2' },
+    @{ Key = 'HW_BTN3';      Title = 'Кнопка 3';       Def = 48; Grp = 'b3' },
     @{ Key = 'IR_PIN';       Title = 'ИК-приёмник';    Def = 14; Grp = 'ir' },
     @{ Key = 'T_CS';         Title = 'Тач CS';         Def = 7;  Grp = 'touch' },
     @{ Key = 'T_IRQ';        Title = 'Тач IRQ';        Def = 3;  Grp = 'touch' },
@@ -141,14 +141,12 @@ $PinReserved = @{
     26 = 'флеш/PSRAM'; 27 = 'флеш/PSRAM'; 28 = 'флеш/PSRAM'; 29 = 'флеш/PSRAM'; 30 = 'флеш/PSRAM'
     31 = 'флеш/PSRAM'; 32 = 'флеш/PSRAM'; 33 = 'PSRAM'; 34 = 'PSRAM'; 35 = 'PSRAM'; 36 = 'PSRAM'; 37 = 'PSRAM'
     46 = 'S3 только вход / strapping'
-    48 = 'RGB светодиод DevKit'
 }
 $PinReservedEn = @{
     22 = 'not on S3'; 23 = 'not on S3'; 24 = 'not on S3'; 25 = 'not on S3'
     26 = 'flash/PSRAM'; 27 = 'flash/PSRAM'; 28 = 'flash/PSRAM'; 29 = 'flash/PSRAM'; 30 = 'flash/PSRAM'
     31 = 'flash/PSRAM'; 32 = 'flash/PSRAM'
     46 = 'S3 input only / strapping'
-    48 = 'DevKit RGB LED'
 }
 function Get-PinReserved([int]$g) {
     if ($script:LangEn -and $PinReservedEn.ContainsKey($g)) { return $PinReservedEn[$g] }

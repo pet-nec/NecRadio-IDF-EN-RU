@@ -100,7 +100,9 @@ void app_boot(void)
         return;
     }
 #if defined(NEC_BOARD_S3DEVKIT) && defined(RGB_PIN) && (RGB_PIN >= 0) && KIT_RGB_LED
-    xTaskCreate(rgb_task, "rgb", 2048, NULL, 1, NULL);
+    if (!board_rgb_yields_to_button()) {
+        xTaskCreate(rgb_task, "rgb", 2048, NULL, 1, NULL);
+    }
 #endif
     if (!force_setup && settings_get()->boot_hello) {
         player_play_hello();

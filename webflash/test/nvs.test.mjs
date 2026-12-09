@@ -305,6 +305,32 @@ function assertChoices() {
     overlap.buttons = 0;
     overlap.pins = { ...overlap.pins, HW_BTN1: overlap.pins.TFT_CS };
     if (validatePins(overlap) !== null) fail('a disabled button pin was checked');
+
+    const all = defaultChoices();
+    all.board = 'devkit';
+    all.buttons = 3;
+    all.fm = true;
+    all.fmI2s = true;
+    all.sd = true;
+    all.sdBus = true;
+    all.ir = true;
+    all.bt = true;
+    all.touch = true;
+    all.encoder = true;
+    if (all.pins.HW_BTN2 !== 17 || all.pins.HW_BTN3 !== 48) {
+        fail(`DevKit button defaults are ${all.pins.HW_BTN2} and ${all.pins.HW_BTN3}`);
+    }
+    if (validatePins(all) !== null) {
+        fail(`default DevKit pins still clash: ${JSON.stringify(validatePins(all))}`);
+    }
+    const fmClash = { ...all, pins: { ...all.pins, HW_BTN2: all.pins.FM_I2S_DIN } };
+    if (!validatePins(fmClash) || validatePins(fmClash).code !== 'dup') {
+        fail('button 2 on the FM I2S pin was accepted');
+    }
+    const sdClash = { ...all, pins: { ...all.pins, HW_BTN3: all.pins.SD_MOSI } };
+    if (!validatePins(sdClash) || validatePins(sdClash).code !== 'dup') {
+        fail('button 3 on the SD MOSI pin was accepted');
+    }
 }
 
 function assertMd5() {
