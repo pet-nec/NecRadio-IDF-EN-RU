@@ -106,23 +106,47 @@ label { cursor: pointer; }
 
 select, input[type="number"] { padding: 6px 8px; }
 
-.pins {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 8px 16px;
+/* One module under another, same order as flash.ps1 $PinDefs. */
+.pin-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   margin: 14px 0;
+  max-width: 28rem;
+}
+
+.pin-block {
+  padding: 10px 12px 6px;
+  border: 1px solid var(--line);
+  background: #1a1612;
+}
+
+.pin-block h3 {
+  margin: 0 0 6px;
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--amber);
 }
 
 .pin {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
+  margin: 6px 0;
 }
+
+.pin span { min-width: 0; }
 
 .pin.off { opacity: 0.4; }
 
-.pin input { width: 5rem; }
+.pin input { width: 5.5rem; flex: none; }
+
+@media (max-width: 640px) {
+  .pin-blocks { max-width: none; }
+}
 
 #pin-reset, #flash {
   cursor: pointer;
