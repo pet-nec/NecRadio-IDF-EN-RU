@@ -78,17 +78,17 @@ The English voice clips (`data/en/`, `components/player/clips/en/`: hello, net_l
 
 ## Как опубликовать с компьютера
 
-В корне лежит `publish.bat`. Один раз, в папке проекта, выполните `git pull`. Дальше достаточно двойного щелчка по `publish.bat`.
+Два файла в корне. Один раз в папке проекта выполните `git pull`. Дальше хватает двойного щелчка.
 
-Файл показывает, что изменилось, спрашивает короткое описание, подтягивает `main`, делает коммит и отправляет его на GitHub. Actions после этого собирает прошивку и обновляет страницу https://pet-nec.github.io/NecRadio-IDF-EN-RU/ .
+`publish.bat` ничего не спрашивает. Если правок нет, пишет «Изменений нет» и останавливается. Если есть, сам составляет сообщение «Обновление дата время», показывает список добавленных, изменённых и удалённых файлов, подтягивает `main`, делает коммит и отправляет его на GitHub. Actions собирает прошивку и обновляет страницу https://pet-nec.github.io/NecRadio-IDF-EN-RU/ .
 
-Номер версии можно не вводить: тогда релиза не будет, страница и сборка всё равно обновятся. Если ввести номер, например `2.2` или `2.2.0`, файл запишет его в `CMakeLists.txt` и в `FW_VERSION`, отправит этот коммит и поставит тег `v2.2`. По тегу `v2.2` или `v2.2.0` Actions сам создаёт релиз **latest**. Уже существующий тег файл не перезаписывает. Токен из `tools/github_release/publish_release.ps1` для этого не нужен и не читается: релиз собирает GitHub.
+`release.bat` выпускает версию. Берёт последний тег вида `v2.1` (если тегов ещё нет — номер `2.1` из исходников) и предлагает следующий: `2.1` становится `2.2`, последнее число увеличивается на один. Enter принимает предложение, можно ввести другой номер. Несохранённые правки сначала публикуются через `publish.bat`. Затем номер записывается в `CMakeLists.txt` и `FW_VERSION` и уходит тег `v2.2`. По тегу `v2.2` или `v2.2.0` Actions создаёт релиз **latest**. Уже существующий тег не перезаписывается. Токен из `tools/github_release/publish_release.ps1` не читается: релиз собирает GitHub.
 
 Сейчас на GitHub нет тегов и релизов. Номер `2.1` в исходниках — запасной, для сборки на компьютере без тега.
 
 ## Публикация новой версии
 
-Номер версии — это git-тег. Тег `v2.2` или `v2.2.0` собирается в GitHub Actions на ESP-IDF 5.5.6 и становится релизом **latest** с той же версией внутри прошивки (её показывает страница обновления и экран загрузки). Сборка на компьютере через `Прошить.bat` ставит номер из `CMakeLists.txt` и `FW_VERSION` (сейчас `2.1`). `publish.bat` меняет этот номер, когда вы вводите версию релиза.
+Номер версии — это git-тег. Тег `v2.2` или `v2.2.0` собирается в GitHub Actions на ESP-IDF 5.5.6 и становится релизом **latest** с той же версией внутри прошивки (её показывает страница обновления и экран загрузки). Сборка на компьютере через `Прошить.bat` ставит номер из `CMakeLists.txt` и `FW_VERSION` (сейчас `2.1`). `release.bat` меняет этот номер, когда выпускает версию.
 
 Радио само сравнивает не номер, а контрольную сумму ELF: новый `NecRadio-update.bin` в latest оно предложит установить.
 
@@ -113,9 +113,9 @@ git push origin v2.2
 
 ## Publishing a new version
 
-Double-click `publish.bat` in the project folder (after one `git pull` the first time). It commits local changes, pushes `main`, and rebuilds the firmware and the site. A version such as `2.2` also writes that number into the source and pushes tag `v2.2`, which is what makes GitHub Actions publish a **latest** release. The old `publish_release.ps1` uploads one local file with a token; `publish.bat` does not read that token.
+Double-click `publish.bat` in the project folder (after one `git pull` the first time). It asks nothing: if there are no local changes it says so and stops; otherwise it commits them with an automatic message, pushes `main`, and the firmware and the site rebuild. `release.bat` offers the next version (Enter accepts it, for example `2.1` then `2.2`), publishes any uncommitted changes first, and pushes tag `v2.2`, which is what makes GitHub Actions publish a **latest** release. The old `publish_release.ps1` uploads one local file with a token; these two files do not read that token.
 
-The version number is the git tag. Tag `v2.2` or `v2.2.0` is built on GitHub Actions with ESP-IDF 5.5.6 and published as the **latest** release, with that version inside the firmware (shown on the update page and the boot screen). A build on the PC via `Прошить.bat` uses the number in `CMakeLists.txt` and `FW_VERSION` (currently `2.1`). `publish.bat` updates that number when you enter a release version.
+The version number is the git tag. Tag `v2.2` or `v2.2.0` is built on GitHub Actions with ESP-IDF 5.5.6 and published as the **latest** release, with that version inside the firmware (shown on the update page and the boot screen). A build on the PC via `Прошить.bat` uses the number in `CMakeLists.txt` and `FW_VERSION` (currently `2.1`). `release.bat` updates that number when it publishes a version.
 
 The radio does not compare that number. It compares the ELF checksum, so a new `NecRadio-update.bin` on latest is offered as an update.
 
