@@ -7,24 +7,33 @@
 # kit_config.h: 0 = data/ and clips/, 1 = data/en/ and clips/en/. Basenames stay
 # hello.wav and so on, so the linker symbols player.c uses do not change. A universal
 # image therefore speaks the language of the kit_config.h it was built with.
+#
+# Paths are based on this file, not CMAKE_SOURCE_DIR. ESP-IDF includes the component
+# once to read REQUIRES, before the project exists, and CMAKE_SOURCE_DIR is then the
+# build directory. file(READ) of a path under it aborts that scan.
+get_filename_component(_nr_proj "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(_nr_kit_config "${_nr_proj}/components/board/include/kit_config.h")
+
 set(_nr_stub_dir "${CMAKE_BINARY_DIR}/nr_missing_clips")
 file(MAKE_DIRECTORY "${_nr_stub_dir}")
 
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${CMAKE_SOURCE_DIR}/components/board/include/kit_config.h")
+# The requirements scan is not a real configure, so it must not register the dependency.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_nr_kit_config}")
+endif()
 
-set(_nr_data_dir "${CMAKE_SOURCE_DIR}/data")
+set(_nr_data_dir "${_nr_proj}/data")
 set(_nr_bell_dir "${CMAKE_CURRENT_LIST_DIR}/clips")
 set(_nr_clip_lang "Russian")
-file(READ "${CMAKE_SOURCE_DIR}/components/board/include/kit_config.h" _nr_kit_config)
+file(READ "${_nr_kit_config}" _nr_kit_text)
 # A #define at the start of a line only. A mention inside a comment must not count.
-if(_nr_kit_config MATCHES "(^|\n|\r)[ \t]*#[ \t]*define[ \t]+NR_LANG_EN[ \t]+([0-9]+)")
+if(_nr_kit_text MATCHES "(^|\n|\r)[ \t]*#[ \t]*define[ \t]+NR_LANG_EN[ \t]+([0-9]+)")
     set(_nr_lang_en "${CMAKE_MATCH_2}")
 else()
     set(_nr_lang_en "0")
 endif()
 if(_nr_lang_en STREQUAL "1")
-    set(_nr_data_dir "${CMAKE_SOURCE_DIR}/data/en")
+    set(_nr_data_dir "${_nr_proj}/data/en")
     set(_nr_bell_dir "${CMAKE_CURRENT_LIST_DIR}/clips/en")
     set(_nr_clip_lang "English")
 endif()
