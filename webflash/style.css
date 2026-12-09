@@ -106,23 +106,63 @@ label { cursor: pointer; }
 
 select, input[type="number"] { padding: 6px 8px; }
 
-.pins {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 8px 16px;
+/* One module under another, same order as flash.ps1 $PinDefs. */
+.pin-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   margin: 14px 0;
+  max-width: 28rem;
+}
+
+.pin-block {
+  --mod: var(--amber);
+  padding: 0 12px 6px;
+  border: 1px solid color-mix(in srgb, var(--mod) 45%, var(--line));
+  border-left: 5px solid var(--mod);
+  background: #1a1612;
+}
+
+.pin-block[data-block="display"] { --mod: #6eb0ff; }
+.pin-block[data-block="encoder"] { --mod: #f0b429; }
+.pin-block[data-block="i2s"] { --mod: #c084fc; }
+.pin-block[data-block="fm"] { --mod: #4cbf6a; }
+.pin-block[data-block="fmi2s"] { --mod: #3ad0e6; }
+.pin-block[data-block="bt"] { --mod: #ff6b8a; }
+.pin-block[data-block="buttons"] { --mod: #ffb020; }
+.pin-block[data-block="ir"] { --mod: #9aa6ff; }
+.pin-block[data-block="touch"] { --mod: #e090e8; }
+.pin-block[data-block="sd"] { --mod: #e6d35a; }
+.pin-block[data-block="sdbus"] { --mod: #d08a5a; }
+
+.pin-block h3 {
+  margin: 0 -12px 8px;
+  padding: 8px 12px;
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mod);
+  background: color-mix(in srgb, var(--mod) 28%, #1a1612);
 }
 
 .pin {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
+  margin: 6px 0;
 }
+
+.pin span { min-width: 0; }
 
 .pin.off { opacity: 0.4; }
 
-.pin input { width: 5rem; }
+.pin input { width: 5.5rem; flex: none; }
+
+@media (max-width: 640px) {
+  .pin-blocks { max-width: none; }
+}
 
 #pin-reset, #flash {
   cursor: pointer;

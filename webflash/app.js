@@ -241,26 +241,63 @@ function applyLang() {
         const lab = document.querySelector(`label[data-pin="${d.key}"] span`);
         if (lab) lab.textContent = d[lang];
     }
+    for (const title of document.querySelectorAll('h3[data-block]')) {
+        const block = PIN_BLOCKS.find((b) => b.id === title.dataset.block);
+        if (block) title.textContent = block[lang];
+    }
     sync();
 }
 
+/* Module blocks in flash.ps1 $PinDefs order. grp '' is split: the panel
+ * pins come first, then the DAC. */
+const PIN_BLOCKS = [
+    { id: 'display', ru: 'Экран', en: 'Display', keys: ['TFT_DC', 'TFT_CS', 'TFT_RST', 'TFT_MOSI', 'TFT_SCK', 'TFT_MISO', 'BL_PIN'] },
+    { id: 'encoder', ru: 'Энкодер', en: 'Encoder', keys: ['ENC_A', 'ENC_B', 'ENC_BTN'] },
+    { id: 'i2s', ru: 'ЦАП I2S', en: 'DAC I2S', keys: ['I2S_BCLK_INT', 'I2S_LRC_INT', 'I2S_DOUT_INT'] },
+    { id: 'fm', ru: 'FM', en: 'FM', keys: ['FM_SDA', 'FM_SCL'] },
+    { id: 'fmi2s', ru: 'FM I2S', en: 'FM I2S', keys: ['FM_I2S_DIN'] },
+    { id: 'bt', ru: 'BT', en: 'BT', keys: ['BT_UART_TX', 'BT_UART_RX'] },
+    { id: 'buttons', ru: 'Кнопки', en: 'Buttons', keys: ['HW_BTN1', 'HW_BTN2', 'HW_BTN3'] },
+    { id: 'ir', ru: 'ИК', en: 'IR', keys: ['IR_PIN'] },
+    { id: 'touch', ru: 'Тач', en: 'Touch', keys: ['T_CS', 'T_IRQ'] },
+    { id: 'sd', ru: 'SD', en: 'SD', keys: ['SD_CS'] },
+    { id: 'sdbus', ru: 'SD своя шина SPI', en: 'SD own SPI bus', keys: ['SD_SCK', 'SD_MOSI', 'SD_MISO'] },
+];
+
 function buildPins() {
     const grid = $('pin-grid');
-    for (const d of PIN_DEFS) {
-        const lab = document.createElement('label');
-        lab.className = 'pin';
-        lab.dataset.pin = d.key;
-        const span = document.createElement('span');
-        span.textContent = d[lang];
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.id = `pin-${d.key}`;
-        input.min = '0';
-        input.max = '48';
-        input.step = '1';
-        input.value = String(d.def);
-        lab.append(span, input);
-        grid.append(lab);
+    const byKey = new Map(PIN_DEFS.map((d) => [d.key, d]));
+    const seen = new Set();
+    for (const block of PIN_BLOCKS) {
+        const box = document.createElement('div');
+        box.className = 'pin-block';
+        box.dataset.block = block.id;
+        const title = document.createElement('h3');
+        title.dataset.block = block.id;
+        title.textContent = block[lang];
+        box.append(title);
+        for (const key of block.keys) {
+            const d = byKey.get(key);
+            seen.add(key);
+            const lab = document.createElement('label');
+            lab.className = 'pin';
+            lab.dataset.pin = d.key;
+            const span = document.createElement('span');
+            span.textContent = d[lang];
+            const input = document.createElement('input');
+            input.type = 'number';
+            input.id = `pin-${d.key}`;
+            input.min = '0';
+            input.max = '48';
+            input.step = '1';
+            input.value = String(d.def);
+            lab.append(span, input);
+            box.append(lab);
+        }
+        grid.append(box);
+    }
+    if (seen.size !== PIN_DEFS.length) {
+        throw new Error('pin blocks do not list every pin');
     }
     const acts = $('acts');
     for (let i = 0; i < 3; i++) {
@@ -326,6 +363,10 @@ function writeForm(ch) {
     for (const d of PIN_DEFS) {
         const lab = document.querySelector(`label[data-pin="${d.key}"] span`);
         if (lab) lab.textContent = d[lang];
+    }
+    for (const title of document.querySelectorAll('h3[data-block]')) {
+        const block = PIN_BLOCKS.find((b) => b.id === title.dataset.block);
+        if (block) title.textContent = block[lang];
     }
     sync();
 }
