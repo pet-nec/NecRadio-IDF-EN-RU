@@ -1,8 +1,34 @@
-# hello / net / doorbell clips are gitignored (*.wav, *.mp3). A PC that has the
-# files embeds them. A clean checkout embeds a stub shorter than 200 bytes, which
-# player.c already treats as "no clip" (load_hello / load_embed), so nothing new plays.
+# hello / net / doorbell are gitignored (*.wav, *.mp3) except the paths in .gitignore.
+# A file that is present is embedded. A missing file becomes a stub shorter than 200
+# bytes, which player.c treats as "no clip" (load_hello / load_embed).
+#
+# g_kit.lang_en is the language at run time (NVS on a universal image). Both clip sets
+# do not fit the 3 MB app slot, so this build embeds only the set for NR_LANG_EN in
+# kit_config.h: 0 = data/ and clips/, 1 = data/en/ and clips/en/. Basenames stay
+# hello.wav and so on, so the linker symbols player.c uses do not change. A universal
+# image therefore speaks the language of the kit_config.h it was built with.
 set(_nr_stub_dir "${CMAKE_BINARY_DIR}/nr_missing_clips")
 file(MAKE_DIRECTORY "${_nr_stub_dir}")
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/components/board/include/kit_config.h")
+
+set(_nr_data_dir "${CMAKE_SOURCE_DIR}/data")
+set(_nr_bell_dir "${CMAKE_CURRENT_LIST_DIR}/clips")
+set(_nr_clip_lang "Russian")
+file(READ "${CMAKE_SOURCE_DIR}/components/board/include/kit_config.h" _nr_kit_config)
+# A #define at the start of a line only. A mention inside a comment must not count.
+if(_nr_kit_config MATCHES "(^|\n|\r)[ \t]*#[ \t]*define[ \t]+NR_LANG_EN[ \t]+([0-9]+)")
+    set(_nr_lang_en "${CMAKE_MATCH_2}")
+else()
+    set(_nr_lang_en "0")
+endif()
+if(_nr_lang_en STREQUAL "1")
+    set(_nr_data_dir "${CMAKE_SOURCE_DIR}/data/en")
+    set(_nr_bell_dir "${CMAKE_CURRENT_LIST_DIR}/clips/en")
+    set(_nr_clip_lang "English")
+endif()
+message(STATUS "NecRadio: voice clips ${_nr_clip_lang} (NR_LANG_EN ${_nr_lang_en})")
 
 macro(nr_embed_clip out_var real_path filename)
     if(EXISTS "${real_path}")
@@ -16,11 +42,11 @@ macro(nr_embed_clip out_var real_path filename)
     endif()
 endmacro()
 
-nr_embed_clip(NR_HELLO_WAV "${CMAKE_SOURCE_DIR}/data/hello.wav" "hello.wav")
-nr_embed_clip(NR_HELLO_MP3 "${CMAKE_SOURCE_DIR}/data/hello.mp3" "hello.mp3")
-nr_embed_clip(NR_NET_LOST "${CMAKE_SOURCE_DIR}/data/net_lost.wav" "net_lost.wav")
-nr_embed_clip(NR_NET_OK "${CMAKE_SOURCE_DIR}/data/net_ok.wav" "net_ok.wav")
-nr_embed_clip(NR_DOORBELL "${CMAKE_CURRENT_LIST_DIR}/clips/doorbell.wav" "doorbell.wav")
+nr_embed_clip(NR_HELLO_WAV "${_nr_data_dir}/hello.wav" "hello.wav")
+nr_embed_clip(NR_HELLO_MP3 "${_nr_data_dir}/hello.mp3" "hello.mp3")
+nr_embed_clip(NR_NET_LOST "${_nr_data_dir}/net_lost.wav" "net_lost.wav")
+nr_embed_clip(NR_NET_OK "${_nr_data_dir}/net_ok.wav" "net_ok.wav")
+nr_embed_clip(NR_DOORBELL "${_nr_bell_dir}/doorbell.wav" "doorbell.wav")
 
 idf_component_register(
     SRCS "player.c" "wifi_sta.c" "usb_play.c"

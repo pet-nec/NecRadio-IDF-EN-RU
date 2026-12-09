@@ -40,7 +40,11 @@ Tools Arduino: USB CDC / Hardware CDC and JTAG. Здесь то же: `CONFIG_ES
 
 Язык экрана и веб-интерфейса выбирается в прошивальщике (`Z-Flash.bat`, переключатель «Русский / English» справа вверху) и вшивается при сборке: `NR_LANG_EN` в `components/board/include/kit_config.h` (0 — русский, 1 — английский). Строки прошивки — макрос `TR("рус", "eng")` из `nr_lang.h`; веб-страница — `data/main.html.gz` (русская) и `data/main_en.html.gz` (английская).
 
+Английские голосовые клипы (`data/en/`, `components/player/clips/en/`: hello, net_lost, net_ok, doorbell) сгенерированы Coqui XTTS-v2 и распространяются по лицензии Coqui Public Model License (только некоммерческое использование). В прошивку вшивается набор языка сборки (`NR_LANG_EN`): оба набора не помещаются в раздел приложения 3 МБ.
+
 The display and web interface language is chosen in the flasher (`Прошить.bat`, "Русский / English" switch at the top right) and built into the firmware: `NR_LANG_EN` in `components/board/include/kit_config.h`. Firmware strings use `TR("ru", "en")` from `nr_lang.h`; the web page is `data/main.html.gz` (Russian) / `data/main_en.html.gz` (English).
+
+The English voice clips (`data/en/`, `components/player/clips/en/`: hello, net_lost, net_ok, doorbell) were generated with Coqui XTTS-v2 and are under the Coqui Public Model License (non-commercial use). The firmware embeds the set for the build language (`NR_LANG_EN`): both sets do not fit the 3 MB app partition.
 
 ## Публикация новой версии
 
@@ -60,7 +64,7 @@ git push origin v1.2.3
 - `NecRadio-update.bin` — тот же адрес, что уже в радио: `https://github.com/<пользователь>/<репозиторий>/releases/latest/download/NecRadio-update.bin`. Это универсальный образ, как кнопка «Собрать bin для обновления»: пины, экран, опции и язык берутся из памяти радио (их записала полная прошивка). Отдельные файлы RU и EN этот адрес бы сломали, поэтому их нет.
 - `NecRadio-full.bin` — полная прошивка для новой платы (загрузчик, таблица разделов, приложение, SPIFFS). Писать с адреса `0x0`. Настройки — текущие для JC3248 в репозитории: язык из `flash_settings.json` (русский), FM, BT, USB-флешка, ИК на GPIO44; внешний ЦАП и энкодер — как в `kit_config.h`.
 
-Звуки `hello`, `net_lost`, `net_ok` и `doorbell` в git не входят. Пока файлов нет, автоматическая прошивка их не играет. Чтобы они попали в релиз, положите их в `data/` и `components/player/clips/` и закоммитьте (в `.gitignore` для этих путей есть исключение).
+Звуки `hello`, `net_lost`, `net_ok` и `doorbell` лежат в репозитории (русский и английский наборы). В сборку попадает набор из `NR_LANG_EN`, см. раздел «Язык / Language».
 
 Ручной `tools/github_release/publish_release.ps1` тоже метит свой релиз как latest. Для обычной публикации хватает тега.
 
@@ -82,7 +86,6 @@ A release has two files:
 - `NecRadio-update.bin` — the address already set on the radio: `https://github.com/<user>/<repo>/releases/latest/download/NecRadio-update.bin`. This is the universal image, same as "Build update bin": pins, panel, options and language come from the radio's memory (written there by a full flash). Separate RU and EN files would break that address, so there is one file.
 - `NecRadio-full.bin` — full image for a new board (bootloader, partition table, app, SPIFFS). Flash at `0x0`. Settings are the JC3248 ones committed in the repo: language from `flash_settings.json` (Russian), FM, BT, USB drive, IR on GPIO44; external DAC and encoder as in `kit_config.h`.
 
-The `hello`, `net_lost`, `net_ok` and `doorbell` clips are not in git. Until those files are committed, an automatic build does not play them. Put them in `data/` and `components/player/clips/` and commit them (`.gitignore` already has exceptions for these paths) to include them in a release.
+The `hello`, `net_lost`, `net_ok` and `doorbell` clips are in the repository (Russian and English). The build embeds the `NR_LANG_EN` set; see Language above.
 
 The manual `tools/github_release/publish_release.ps1` also marks its release as latest. A tag is enough for a normal publish.
-The display and web interface language is chosen in the flasher (`Z-Flash.bat`, "Русский / English" switch at the top right) and built into the firmware: `NR_LANG_EN` in `components/board/include/kit_config.h`. Firmware strings use `TR("ru", "en")` from `nr_lang.h`; the web page is `data/main.html.gz` (Russian) / `data/main_en.html.gz` (English).
