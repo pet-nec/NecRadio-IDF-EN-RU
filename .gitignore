@@ -19,8 +19,19 @@ components/app/include/fw_version.h
 # These clips are embedded when present (see components/player/CMakeLists.txt).
 # The patterns above hide them; the exceptions let you `git add` the real files
 # so a GitHub release plays the same sounds as a build on the PC.
+# Russian files live in data/ and components/player/clips/. English files live in
+# data/en/ and components/player/clips/en/. The build embeds the NR_LANG_EN set.
 !data/hello.mp3
 !data/hello.wav
+!data/net_lost.mp3
 !data/net_lost.wav
+!data/net_ok.mp3
 !data/net_ok.wav
 !components/player/clips/doorbell.wav
+!data/en/hello.mp3
+!data/en/hello.wav
+!data/en/net_lost.mp3
+!data/en/net_lost.wav
+!data/en/net_ok.mp3
+!data/en/net_ok.wav
+!components/player/clips/en/doorbell.wav

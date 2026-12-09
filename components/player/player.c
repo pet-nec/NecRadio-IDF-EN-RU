@@ -87,6 +87,10 @@ void __attribute__((weak)) dlna_handle_eof(void) {}
 static void player_net_announce(int up, int force);
 static void player_net_mark_online(void);
 
+/* One language per image. player/CMakeLists.txt embeds data/ or data/en/ (and
+ * clips/ or clips/en/) from NR_LANG_EN. Both sets do not fit the 3 MB app slot, so
+ * these symbols are whichever set that build linked. g_kit.lang_en can differ on a
+ * universal update image; the clips still follow the build. */
 extern const uint8_t _binary_hello_mp3_start[] asm("_binary_hello_mp3_start");
 extern const uint8_t _binary_hello_mp3_end[] asm("_binary_hello_mp3_end");
 extern const uint8_t _binary_hello_wav_start[] asm("_binary_hello_wav_start");
