@@ -116,18 +116,34 @@ select, input[type="number"] { padding: 6px 8px; }
 }
 
 .pin-block {
-  padding: 10px 12px 6px;
-  border: 1px solid var(--line);
+  --mod: var(--amber);
+  padding: 0 12px 6px;
+  border: 1px solid color-mix(in srgb, var(--mod) 45%, var(--line));
+  border-left: 5px solid var(--mod);
   background: #1a1612;
 }
 
+.pin-block[data-block="display"] { --mod: #6eb0ff; }
+.pin-block[data-block="encoder"] { --mod: #f0b429; }
+.pin-block[data-block="i2s"] { --mod: #c084fc; }
+.pin-block[data-block="fm"] { --mod: #4cbf6a; }
+.pin-block[data-block="fmi2s"] { --mod: #3ad0e6; }
+.pin-block[data-block="bt"] { --mod: #ff6b8a; }
+.pin-block[data-block="buttons"] { --mod: #ffb020; }
+.pin-block[data-block="ir"] { --mod: #9aa6ff; }
+.pin-block[data-block="touch"] { --mod: #e090e8; }
+.pin-block[data-block="sd"] { --mod: #e6d35a; }
+.pin-block[data-block="sdbus"] { --mod: #d08a5a; }
+
 .pin-block h3 {
-  margin: 0 0 6px;
+  margin: 0 -12px 8px;
+  padding: 8px 12px;
   font-size: 0.82rem;
   font-weight: 650;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--amber);
+  color: var(--mod);
+  background: color-mix(in srgb, var(--mod) 28%, #1a1612);
 }
 
 .pin {

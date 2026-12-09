@@ -271,6 +271,7 @@ function buildPins() {
     for (const block of PIN_BLOCKS) {
         const box = document.createElement('div');
         box.className = 'pin-block';
+        box.dataset.block = block.id;
         const title = document.createElement('h3');
         title.dataset.block = block.id;
         title.textContent = block[lang];
