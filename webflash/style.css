@@ -212,3 +212,6 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 @media (max-width: 640px) {
   .top { flex-direction: column; }
 }
+
+/* sections hidden for the BT companion: the attribute must beat display rules */
+[hidden] { display: none !important; }

@@ -36,11 +36,13 @@
       <div class="choices">
         <label><input type="radio" name="board" value="jc3248" checked> JC3248W535EN</label>
         <label><input type="radio" name="board" value="devkit"> ESP32-S3 DevKit</label>
+        <label><input type="radio" name="board" value="bt"> <span data-i18n="btBoard">BT-компаньон (ESP32)</span></label>
       </div>
-      <p class="hint" data-i18n="boardHint">Образ рассчитан на ESP32-S3 с octal PSRAM и флешем 16 МБ, как прошивальщик на компьютере. JC3248 — экран на плате. DevKit — внешний SPI-экран.</p>
+      <p class="hint" id="board-hint" data-i18n="boardHint">Образ рассчитан на ESP32-S3 с octal PSRAM и флешем 16 МБ, как прошивальщик на компьютере. JC3248 — экран на плате. DevKit — внешний SPI-экран.</p>
+      <p class="hint" id="bt-hint" hidden data-i18n="btHint">BT-компаньон — второй модуль: обычный ESP32 (не S3) с флешем 4 МБ. Подключите к компьютеру его, а не радио. Образ пишется целиком с адреса 0x0, настройки радио не нужны.</p>
     </section>
 
-    <section id="sec-display">
+    <section id="sec-display" class="radio-only">
       <h2 data-i18n="display">2. Дисплей</h2>
       <label class="row">
         <span data-i18n="panel">Панель</span>
@@ -51,7 +53,7 @@
       <p class="hint" data-i18n="invertHint">Если цвета как на негативе. Модули одного типа бывают разные. У JC3248 галочка не действует.</p>
     </section>
 
-    <section>
+    <section class="radio-only">
       <h2 data-i18n="dac">3. Внешний ЦАП</h2>
       <div class="choices">
         <label><input type="radio" name="dac" value="0" checked> <span data-i18n="no">Нет</span></label>
@@ -60,7 +62,7 @@
       <p id="dac-note" class="hint"></p>
     </section>
 
-    <section>
+    <section class="radio-only">
       <h2 data-i18n="enc">4. Энкодер</h2>
       <div class="choices">
         <label><input type="radio" name="encoder" value="1" checked> <span data-i18n="yes">Да</span></label>
@@ -68,7 +70,7 @@
       </div>
     </section>
 
-    <section>
+    <section class="radio-only">
       <h2 data-i18n="mods">5. Модули</h2>
       <div class="checks">
         <label class="check"><input type="checkbox" id="fm" checked> FM</label>
@@ -79,7 +81,7 @@
       <p id="usb-warn" class="banner" hidden data-i18n="usbWarn">После перезагрузки этот USB-порт исчезнет, пока не зажмёте BOOT.</p>
     </section>
 
-    <section>
+    <section class="radio-only">
       <h2 data-i18n="extra">6. Кнопки и ИК</h2>
       <div class="row">
         <label id="btn-count-label"><span data-i18n="btnCount">Кнопок</span>
@@ -95,7 +97,7 @@
       <p class="hint" data-i18n="fmI2sHint">Только чип RDA5807FP (у M нет I2S) и только DevKit. Выкл. — аналоговый выход, как у RDA5807M.</p>
     </section>
 
-    <section id="sec-pins">
+    <section id="sec-pins" class="radio-only">
       <h2 data-i18n="pins">Пины DevKit (GPIO)</h2>
       <div class="checks">
         <label class="check"><input type="checkbox" id="touch" checked> <span data-i18n="touch">Тач XPT2046</span></label>
@@ -109,12 +111,14 @@
 
     <section>
       <h2 data-i18n="mem">Память</h2>
+      <div class="radio-only">
       <div class="choices col">
         <label><input type="radio" name="mem" id="write-settings" value="write" checked> <span data-i18n="writeSettings">Записать настройки выше. Сеть Wi‑Fi на радио сотрётся, её задают заново через NecRadio-Setup.</span></label>
         <label><input type="radio" name="mem" id="keep" value="keep"> <span data-i18n="keepSettings">Оставить то, что уже лежит в радио (Wi‑Fi, пины, язык). Форма выше на плату не попадёт.</span></label>
       </div>
       <label class="check"><input type="checkbox" id="erase"> <span data-i18n="erase">Стереть всю флеш перед записью</span></label>
       <p class="hint" data-i18n="eraseHint">Стирание убирает и пользовательский раздел, который обычная прошивка не трогает. Станции из образа всё равно записываются заново.</p>
+      </div>
       <label class="check"><input type="checkbox" id="slow"> <span data-i18n="slow">Медленнее, но надёжнее (115200)</span></label>
     </section>
 

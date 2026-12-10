@@ -263,7 +263,8 @@ python3 tools/ci/firmware_manifest.py \
     --flasher-args build/full/flasher_args.json \
     --dist dist \
     --version "$expect" \
-    --sha "${GITHUB_SHA:-}"
+    --sha "${GITHUB_SHA:-}" \
+    --bt bt-companion/NecRadioBT.merged.bin
 
 chmod -R a+rX dist
 echo "Done: RU and EN universal images for JC3248 and DevKit, plus both full images"

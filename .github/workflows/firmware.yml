@@ -178,7 +178,8 @@ jobs:
           cp dist/firmware.json site/firmware.json
           cp dist/bootloader.bin dist/partition-table.bin dist/spiffs.bin \
             dist/NecRadio-update.bin dist/NecRadio-update-en.bin \
-            dist/NecRadio-devkit-update.bin dist/NecRadio-devkit-update-en.bin site/firmware/
+            dist/NecRadio-devkit-update.bin dist/NecRadio-devkit-update-en.bin \
+            dist/NecRadioBT.bin site/firmware/
           python3 - << 'PY'
           import json
           from pathlib import Path

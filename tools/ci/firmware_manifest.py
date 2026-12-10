@@ -137,6 +137,17 @@ def build_manifest(args):
         "devkit": dist / "NecRadio-devkit-update.bin",
         "devkiten": dist / "NecRadio-devkit-update-en.bin",
     }
+    if args.bt:
+        # BT companion: plain ESP32, merged Arduino image written whole from 0x0.
+        bt = Path(args.bt).read_bytes()
+        if len(bt) > 4 * 1024 * 1024:
+            raise SystemExit(f"{args.bt} is larger than 4 MB")
+        if len(bt) <= 0x100C or bt[0x1000] != 0xE9:
+            raise SystemExit(f"{args.bt} has no ESP32 bootloader at 0x1000")
+        if bt[0x100C] != 0:
+            raise SystemExit(f"{args.bt} bootloader is for chip id {bt[0x100C]}, not ESP32 (0)")
+        (dist / "NecRadioBT.bin").write_bytes(bt)
+        named["bt"] = dist / "NecRadioBT.bin"
     manifest = {
         "ready": True,
         "version": args.version,
@@ -173,6 +184,7 @@ def main():
     p.add_argument("--dist")
     p.add_argument("--version", default="2.1")
     p.add_argument("--sha", default="")
+    p.add_argument("--bt", help="BT companion merged image (bt-companion/NecRadioBT.merged.bin)")
     args = p.parse_args()
     if args.check_partitions:
         check_partitions(args.check_partitions)

@@ -47,6 +47,20 @@ const STR = {
         'Образ рассчитан на ESP32-S3 с octal PSRAM и флешем 16 МБ, как прошивальщик на компьютере. JC3248 — экран на плате. DevKit — внешний SPI-экран.',
         'The image is built for an ESP32-S3 with octal PSRAM and 16 MB flash, same as the desktop flasher. JC3248 has the panel on the board. DevKit uses an external SPI panel.',
     ],
+    btBoard: ['BT-компаньон (ESP32)', 'BT companion (ESP32)'],
+    btHint: [
+        'BT-компаньон — второй модуль: обычный ESP32 (не S3) с флешем 4 МБ. Подключите к компьютеру его, а не радио. Образ пишется целиком с адреса 0x0, настройки радио не нужны.',
+        'The BT companion is the second module: a plain ESP32 (not S3) with 4 MB flash. Connect that module to the PC, not the radio. The image is written whole from 0x0; radio options do not apply.',
+    ],
+    sumBt: ['BT-компаньон, ESP32, флеш 4 МБ. Образ пишется целиком.', 'BT companion, ESP32, 4 MB flash. The whole image is written.'],
+    notEsp32: [
+        'Это не ESP32 ({chip}). BT-компаньон — обычный ESP32, не S3. Прошивка не записана.',
+        'This is not an ESP32 ({chip}). The BT companion is a plain ESP32, not an S3. Nothing was written.',
+    ],
+    doneBt: [
+        'Готово. BT-компаньон перезагрузился. Подключите его к радио: TX/RX по UART.',
+        'Done. The BT companion has restarted. Connect it to the radio over UART (TX/RX).',
+    ],
     display: ['2. Дисплей', '2. Display'],
     panel: ['Панель', 'Panel'],
     dispJc: [
@@ -387,6 +401,19 @@ function formatPinError(err) {
 
 function sync() {
     const ch = readForm();
+    const bt = ch.board === 'bt';
+    for (const el of document.querySelectorAll('.radio-only')) el.hidden = bt;
+    $('board-hint').hidden = bt;
+    $('bt-hint').hidden = !bt;
+    if (bt) {
+        $('summary').textContent = L('sumBt');
+        try {
+            localStorage.setItem(STORE, JSON.stringify(ch));
+        } catch {
+            /* private mode */
+        }
+        return;
+    }
     const dv = ch.board === 'devkit';
     $('sec-pins').hidden = !dv;
     $('display').disabled = !dv;
@@ -475,10 +502,95 @@ function setBusy(on) {
     $('flash').disabled = on;
 }
 
+/* BT companion: a plain ESP32 with 4 MB flash. The merged Arduino image
+ * (bootloader at 0x1000, partitions, app, empty NVS) goes whole to 0x0 with
+ * its own flash header, as Прошить.bat -> "BT-компаньон" does. */
+async function flashBt(ch) {
+    if (!navigator.serial) {
+        log(L('noSerial'));
+        return;
+    }
+    const spec = manifest.files || {};
+    if (!manifest.ready || !spec.bt) {
+        log(L('notReady'));
+        return;
+    }
+    let port;
+    try {
+        port = await navigator.serial.requestPort();
+    } catch {
+        log(L('portCancel'));
+        return;
+    }
+    setBusy(true);
+    $('bar').value = 0;
+    const transport = new Transport(port);
+    try {
+        const image = await fetchBin(spec.bt, 'bt');
+        if (image.length < 0x1001 || image[0x1000] !== 0xe9) {
+            throw new Error(fill('badMagic', { name: 'bt' }));
+        }
+        const loader = new ESPLoader({
+            transport,
+            baudrate: ch.slow ? 115200 : 460800,
+            romBaudrate: 115200,
+            terminal: { clean() {}, write: termWrite, writeLine: (s) => termWrite(`${s}\n`) },
+        });
+        const chip = await loader.main('default_reset');
+        log(chip);
+        if (!loader.chip || loader.chip.CHIP_NAME !== 'ESP32') {
+            throw new Error(fill('notEsp32', { chip }));
+        }
+        let detected;
+        try {
+            detected = await loader.detectFlashSize();
+        } catch {
+            detected = undefined;
+        }
+        const have = parseSize(detected);
+        if (detected && have && have < image.length) {
+            throw new Error(fill('flashSmall', { detected }));
+        }
+        await loader.writeFlash({
+            fileArray: [{ data: image, address: 0 }],
+            flashMode: 'keep',
+            flashFreq: 'keep',
+            flashSize: 'keep',
+            eraseAll: false,
+            compress: true,
+            calculateMD5Hash: md5Hex,
+            reportProgress: (index, written, total) => {
+                const pct = total ? Math.round((written / total) * 100) : 0;
+                $('bar').value = pct;
+                $('summary').textContent = `${fill('file', { i: 1, n: 1 })} ${pct}%`;
+            },
+        });
+        try {
+            await loader.after('hard_reset');
+        } catch {
+            log('RST');
+        }
+        $('bar').value = 100;
+        log(L('doneBt'));
+        $('summary').textContent = L('doneBt');
+    } catch (e) {
+        const msg = e && e.message ? e.message : String(e);
+        log(msg);
+        if (/sync|timeout|packet|port/i.test(msg)) log(L('bootHold'));
+    } finally {
+        try { await transport.disconnect(); } catch { /* already closed */ }
+        setBusy(false);
+    }
+}
+
 async function flash() {
     if (busy) return;
     sync();
     const ch = readForm();
+    if (ch.board === 'bt') {
+        await flashBt(ch);
+        return;
+    }
     const err = validatePins(ch);
     if (err) {
         log(formatPinError(err));
