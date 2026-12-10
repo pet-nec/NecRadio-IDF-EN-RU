@@ -13,6 +13,8 @@ void player_play_dlna(const char *url);
 void player_play_index(int idx);
 void player_play_sd(int idx);
 void player_stop(void);
+/* Stop SD/USB playback and wait until its file is closed. */
+void player_quiesce_storage(void);
 bool player_pause(void);
 bool player_resume(void);
 int player_is_sd(void);

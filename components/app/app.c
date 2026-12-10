@@ -27,6 +27,7 @@
 #include "touch.h"
 #include "ui.h"
 #include "wallpaper.h"
+#include "crash_note.h"
 #include "web.h"
 #include "wifi_sta.h"
 #include "weather.h"
@@ -53,7 +54,9 @@ static void rgb_task(void *arg)
 
 void app_boot(void)
 {
+    crash_note_init();
     ESP_LOGI(TAG, "NecRadio IDF " FW_VERSION);
+    ESP_LOGI(TAG, "%s", crash_note_text());
     ESP_LOGI(TAG, "Arduino Universal firmware is a separate project and stays untouched");
     ESP_LOGI(TAG, "Board %s", board_name());
 
