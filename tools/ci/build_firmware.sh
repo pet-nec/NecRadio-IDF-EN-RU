@@ -19,7 +19,8 @@
 # file radios download from .../releases/latest/download/NecRadio-update.bin.
 #
 # NECRADIO_VERSION=1.2.3 (or v1.2.3) writes that version into esp_app_desc and FW_VERSION.
-# Unset, the images stay 2.1, same as a build from Прошить.bat / build.ps1.
+# Unset, the images keep the source version (set(PROJECT_VER "x.y") in CMakeLists.txt,
+# written by release.bat), same as a build from Прошить.bat / build.ps1.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -144,7 +145,14 @@ fi
 idf.py -B build/update build
 cp -f build/update/NecRadio.bin dist/NecRadio-update.bin
 
-expect="${ver:-2.1}"
+# No tag: expect the version written in the sources. A fixed "2.1" here failed
+# every main build after release.bat bumped the sources to 2.2.
+src_ver="$(sed -n -E 's/^[[:space:]]*set\(PROJECT_VER "([0-9]+\.[0-9]+(\.[0-9]+)?)"\).*/\1/p' CMakeLists.txt | head -n 1)"
+if [[ -z "$ver" && -z "$src_ver" ]]; then
+    echo "No release tag and no set(PROJECT_VER \"x.y\") in CMakeLists.txt" >&2
+    exit 1
+fi
+expect="${ver:-$src_ver}"
 python3 - "$expect" << 'PY'
 import pathlib, sys
 expect = sys.argv[1]

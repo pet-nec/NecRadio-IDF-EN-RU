@@ -46,6 +46,12 @@ static const char *TAG = "netupd";
 
 #define NU_NVS_NS "netupd"
 #define NU_NVS_URL "url"
+/* Used while NVS has no saved address (new radio, full flash erased NVS). A saved
+ * address wins, and a saved empty one means "updates off". The file name is
+ * rewritten for DevKit / English radios by prepare_fetch_url(). */
+#ifndef NU_DEFAULT_URL
+#define NU_DEFAULT_URL "https://github.com/pet-nec/NecRadio-IDF-EN-RU/releases/latest/download/NecRadio-update.bin"
+#endif
 /* background check and "the open web page wants a fresher one": LAN folder often,
  * internet (TLS handshake, GitHub) more rarely */
 #define NU_PERIOD_LAN_MS (3 * 60 * 1000)
@@ -176,13 +182,19 @@ static void prepare_fetch_url(void)
 static void url_load(void)
 {
     nvs_handle_t h;
+    bool saved = false;
     s_url[0] = 0;
     if (nvs_open(NU_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         size_t n = sizeof(s_url);
-        if (nvs_get_str(h, NU_NVS_URL, s_url, &n) != ESP_OK) {
+        saved = nvs_get_str(h, NU_NVS_URL, s_url, &n) == ESP_OK;
+        if (!saved) {
             s_url[0] = 0;
         }
         nvs_close(h);
+    }
+    if (!saved) {
+        snprintf(s_url, sizeof(s_url), "%s", NU_DEFAULT_URL);
+        ESP_LOGI(TAG, "no saved update address, using the built-in one");
     }
 }
 
