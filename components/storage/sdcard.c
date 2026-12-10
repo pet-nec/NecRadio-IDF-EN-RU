@@ -922,7 +922,10 @@ esp_err_t sd_music_vfs(const char *name, char *vfs, size_t n)
         !strcmp(name, ".") || !strcmp(name, "..")) {
         return ESP_ERR_INVALID_ARG;
     }
-    const char *mnt = sd_write_mount();
+    /* Web uploads go to the disk open in the SD-USB tab: USB while a USB folder
+     * is shown, otherwise the default disk (SD while a card is in). */
+    const char *mnt = (s_usb && !strncmp(s_browse, USB_MOUNT, strlen(USB_MOUNT))) ? USB_MOUNT
+                                                                                  : sd_write_mount();
     if (!mnt) {
         return ESP_ERR_INVALID_STATE;
     }

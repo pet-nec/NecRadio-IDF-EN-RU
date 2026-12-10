@@ -39,3 +39,6 @@ idf_component_register(
         "${CMAKE_SOURCE_DIR}/data/main.html.gz"
         "${CMAKE_SOURCE_DIR}/data/main_en.html.gz"
 )
+
+# crash_note.c keeps the panic reason and backtrace in RTC RAM (no serial console here).
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
