@@ -3,7 +3,7 @@
 # universal update bin keeps each kit's language.
 
 idf_component_register(
-    SRCS "web.c" "netupd.c" "html_page.cpp"
+    SRCS "web.c" "netupd.c" "html_page.cpp" "crash_note.c"
     INCLUDE_DIRS "include" "../app/include"
     REQUIRES
         board

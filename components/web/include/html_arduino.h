@@ -233,6 +233,7 @@ select{width:90%;padding:10px;margin:5px 0;font-size:14px;border:1px solid #ff8c
 <div class='progress-bar' id='uploadBar' style='width:0%'>0%</div>
 </div>
 <p id='uploadMsg' style='color:#aaa;font-size:14px'></p>
+<p id='crashNote' style='color:#ffb4a2;font-size:13px;margin:8px 0'></p>
 </div>
 <div style='text-align:center;margin-bottom:10px'>
 <button class='btn-sm' onclick='rescanSd()'>Rescan SD-USB</button>
@@ -411,6 +412,7 @@ select{width:90%;padding:10px;margin:5px 0;font-size:14px;border:1px solid #ff8c
 <div class='debug-line' id='debugLasthost'>lasthost: ...</div>
 <div class='debug-line' id='debugHeap'>freeheap: ...</div>
 <div class='debug-line' id='debugPsram'>freepsram: ...</div>
+<div class='debug-line' id='debugCrash'>reset: ...</div>
 </div>
 <div class='weather-settings'>
 <h3>Weather Settings</h3>
@@ -924,6 +926,8 @@ function refresh(){
   if(d.lasthost)document.getElementById('debugLasthost').textContent='lasthost: '+d.lasthost;
   if(d.freeheap)document.getElementById('debugHeap').textContent='freeheap: '+d.freeheap+' bytes';
   if(d.freepsram)document.getElementById('debugPsram').textContent='freepsram: '+d.freepsram+' bytes';
+  var dc=document.getElementById('debugCrash'); if(dc) dc.textContent=d.crash||'reset: (none)';
+  var cn=document.getElementById('crashNote'); if(cn) cn.textContent=d.crash||'';
   if(d.weatherText){
    var we=document.getElementById('weatherText');
    if(we)we.textContent=d.weatherText;
@@ -1051,32 +1055,45 @@ function uploadSd(){
  prog.style.display='block';
  var done=0;
  var total=files.length;
+ function showErr(text){
+  msg.style.color='#ff6666';
+  msg.textContent=text;
+ }
  function uploadNext(){
   if(done>=total){
    bar.style.width='100%';
-   bar.textContent='Done!';
-   msg.textContent=total+' file(s) uploaded successfully!';
+   bar.textContent='100%';
    msg.style.color='#33cc66';
+   msg.textContent=total+' OK';
    setTimeout(loadSd,500);
-   setTimeout(function(){prog.style.display='none';msg.textContent='';},3000);
+   setTimeout(function(){prog.style.display='none';},3000);
    return;
   }
-  var pct=Math.round((done/total)*100);
-  bar.style.width=pct+'%';
-  bar.textContent=pct+'%';
+  var xhr=new XMLHttpRequest();
+  xhr.open('POST','/sdupload',true);
+  xhr.timeout=120000;
+  xhr.upload.onprogress=function(e){
+   if(!e.lengthComputable)return;
+   var pct=Math.round(((done+(e.loaded/e.total))/total)*100);
+   bar.style.width=pct+'%';
+   bar.textContent=pct+'%';
+  };
+  xhr.onload=function(){
+   var t=(xhr.responseText||'').replace(/^\s+|\s+$/g,'');
+   if(xhr.status>=200&&xhr.status<300){
+    done++;
+    uploadNext();
+   }else{
+    showErr((t||('HTTP '+xhr.status))+' — '+files[done].name);
+   }
+  };
+  xhr.onerror=function(){ showErr('Connection lost: '+files[done].name); };
+  xhr.ontimeout=function(){ showErr('Connection lost: '+files[done].name); };
   var fd=new FormData();
   fd.append('file',files[done]);
-  msg.textContent='Uploading: '+files[done].name;
   msg.style.color='#aaa';
-  fetch('/sdupload',{method:'POST',body:fd}).then(r=>r.text()).then(t=>{
-   done++;
-   uploadNext();
-  }).catch(e=>{
-   msg.textContent='Error uploading '+files[done].name;
-   msg.style.color='#ff6666';
-   done++;
-   uploadNext();
-  });
+  msg.textContent='Uploading: '+files[done].name;
+  xhr.send(fd);
  }
  uploadNext();
 }

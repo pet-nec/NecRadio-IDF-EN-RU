@@ -252,6 +252,7 @@ static play_source_t s_chime_resume;
 static char s_chime_resume_url[512];
 static volatile int s_file_played;
 static FILE *s_local_file;
+static volatile int s_disk_busy;
 
 static void vol_apply(int percent);
 
@@ -3186,8 +3187,17 @@ static void file_skip_id3(FILE *f)
 static bool file_run(const char *vfs, uint32_t gen, int kind)
 {
     file_close_local();
+    while (sd_upload_busy() && !s_abort && gen == s_gen) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (s_abort || gen != s_gen || sd_upload_busy()) {
+        s_playing = 0;
+        return false;
+    }
+    s_disk_busy = 1;
     FILE *f = fopen(vfs, "rb");
     if (!f) {
+        s_disk_busy = 0;
         ESP_LOGE(TAG, "open %s failed", vfs);
         s_playing = 0;
         return false;
@@ -3203,7 +3213,7 @@ static bool file_run(const char *vfs, uint32_t gen, int kind)
     }
     int first = 1;
     int use_kind = kind;
-    while (!s_abort && gen == s_gen) {
+    while (!s_abort && gen == s_gen && !sd_upload_busy()) {
         hls_buf_t *seg = calloc(1, sizeof(*seg));
         if (!seg) {
             break;
@@ -3240,8 +3250,9 @@ static bool file_run(const char *vfs, uint32_t gen, int kind)
             break;
         }
     }
-    if (s_abort || gen != s_gen) {
+    if (s_abort || gen != s_gen || sd_upload_busy()) {
         fclose(f);
+        s_disk_busy = 0;
         return true;
     }
     q_push_eos(gen, use_kind);
@@ -3251,6 +3262,7 @@ static bool file_run(const char *vfs, uint32_t gen, int kind)
     } else {
         fclose(f);
     }
+    s_disk_busy = 0;
     return true;
 }
 
@@ -3593,6 +3605,14 @@ bool player_resume(void)
         return true;
     }
     return false;
+}
+
+void player_quiesce_storage(void)
+{
+    player_stop();
+    for (int i = 0; i < 150 && (s_disk_busy || usb_play_active()); i++) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
 }
 
 void player_stop(void)

@@ -1,4 +1,5 @@
 #include "esp_memory_utils.h"
+#include "crash_note.h"
 #include "web.h"
 
 #include "app_cores.h"
@@ -18,6 +19,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "logo.h"
 #include "player.h"
@@ -582,11 +584,13 @@ static esp_err_t handle_status(httpd_req_t *req)
     } else {
         (void)player_track_pos(&tpos, &tdur, &tpm);
     }
-    char *j = malloc(3584);
+    char *j = malloc(4096);
     if (!j) {
         return send_text(req, "application/json", "{}");
     }
-    snprintf(j, 3584,
+    char crash_esc[180];
+    json_esc(crash_note_text(), crash_esc, sizeof(crash_esc));
+    snprintf(j, 4096,
              "{\"station\":\"%s\",\"playing\":%s,\"vol\":%d,\"buf\":%d,"
              "\"pos\":%d,\"dur\":%d,\"prog\":%d,\"ip\":\"%s\",\"title\":\"%s\","
              "\"artist\":\"%s\",\"codec\":\"%s\",\"media\":\"%s\",\"source\":\"%s\",\"fmEnabled\":true,"
@@ -598,7 +602,8 @@ static esp_err_t handle_status(httpd_req_t *req)
              "\"freeheap\":%u,\"freepsram\":%u,\"intFree\":%u,\"intMax\":%u,\"intMin\":%u,"
              "\"weatherText\":\"%s\",\"mqtt\":\"n/a\","
              "\"mqttErr\":\"\",\"logo\":\"%s\",\"alarmOn\":%s,\"alarmH\":%d,\"alarmM\":%d,"
-             "\"alarmOffOn\":%s,\"alarmOffH\":%d,\"alarmOffM\":%d,\"saver\":%s,\"fw\":\"%s\"}",
+             "\"alarmOffOn\":%s,\"alarmOffH\":%d,\"alarmOffM\":%d,\"saver\":%s,\"fw\":\"%s\","
+             "\"crash\":\"%s\"}",
              name_esc,
              (player_is_playing() || bt_playing() || fm_is_on()) ? "true" : "false",
              player_volume(), player_buffer_percent(), tpos, tdur, tpm, ip, title_esc, artist_esc, codec, media_esc,
@@ -616,7 +621,7 @@ static esp_err_t handle_status(httpd_req_t *req)
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), weather_esc, logo_esc,
              st->alarm_on ? "true" : "false", st->alarm_h, st->alarm_m,
              st->alarm_off_on ? "true" : "false", st->alarm_off_h, st->alarm_off_m,
-             ui_screensaver_on() ? "true" : "false", FW_VERSION);
+             ui_screensaver_on() ? "true" : "false", FW_VERSION, crash_esc);
     esp_err_t e = send_text(req, "application/json; charset=utf-8", j);
     free(j);
     return e;
@@ -1774,6 +1779,86 @@ static esp_err_t handle_playsd(httpd_req_t *req)
     return send_ok(req);
 }
 
+/* USB host MSC runs at a lower priority on the same core as httpd. A write
+ * from this task used to wait inside SCSI while the host task could not run,
+ * or DMA a PSRAM buffer (setvbuf _IONBF). Either hung the only web task or
+ * panicked it. The writer below is priority NR_PRIO_NET and uses internal RAM. */
+enum { UP_IO = 4096, UP_WAIT_MS = 8000 };
+
+typedef struct {
+    int n;
+    int op; /* 1 = write s_up_rx[0..n), 2 = close */
+} up_op_t;
+
+static QueueHandle_t s_up_q;
+static SemaphoreHandle_t s_up_ack;
+static FILE *s_up_f;
+static uint8_t *s_up_dma;
+static uint8_t *s_up_rx;
+static char s_up_path[192];
+static volatile int s_up_err;
+static volatile int s_up_stuck;
+
+static int up_wait_ack(void)
+{
+    if (xSemaphoreTake(s_up_ack, pdMS_TO_TICKS(UP_WAIT_MS)) == pdTRUE) {
+        return 1;
+    }
+    s_up_stuck = 1;
+    return 0;
+}
+
+static void usb_writer(void *arg)
+{
+    (void)arg;
+    sd_fs_lock();
+    s_up_f = fopen(s_up_path, "wb");
+    if (!s_up_f || setvbuf(s_up_f, (char *)s_up_dma, _IOFBF, UP_IO) != 0) {
+        if (s_up_f) {
+            fclose(s_up_f);
+            s_up_f = NULL;
+            unlink(s_up_path);
+        }
+        s_up_err = 2;
+        sd_fs_unlock();
+        xSemaphoreGive(s_up_ack);
+        vTaskDelete(NULL);
+        return;
+    }
+    s_up_err = 0;
+    xSemaphoreGive(s_up_ack);
+    for (;;) {
+        up_op_t op;
+        if (xQueueReceive(s_up_q, &op, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (op.op == 2) {
+            if (s_up_err == 0 && fflush(s_up_f) != 0) {
+                s_up_err = 1;
+            }
+            if (s_up_err == 0 && fsync(fileno(s_up_f)) != 0) {
+                s_up_err = 1;
+            }
+            if (fclose(s_up_f) != 0) {
+                s_up_err = 1;
+            }
+            s_up_f = NULL;
+            if (s_up_err) {
+                unlink(s_up_path);
+            }
+            sd_fs_unlock();
+            xSemaphoreGive(s_up_ack);
+            vTaskDelete(NULL);
+            return;
+        }
+        if (s_up_err == 0 && op.n > 0 &&
+            fwrite(s_up_rx, 1, (size_t)op.n, s_up_f) != (size_t)op.n) {
+            s_up_err = 1;
+        }
+        xSemaphoreGive(s_up_ack);
+    }
+}
+
 static int parse_upload_name(const char *hdr, char *out, size_t n)
 {
     const char *p = strstr(hdr, "filename=\"");
@@ -1789,10 +1874,16 @@ static int parse_upload_name(const char *hdr, char *out, size_t n)
     } else {
         p += 10;
     }
-    char tmp[96];
+    char tmp[160];
     size_t w = 0;
     while (*p && *p != '"' && *p != '\r' && *p != ';' && w + 1 < sizeof(tmp)) {
         tmp[w++] = *p++;
+    }
+    while (w > 0 && ((unsigned char)tmp[w - 1] & 0xC0) == 0x80) {
+        w--;
+    }
+    if (w > 0 && ((unsigned char)tmp[w - 1] & 0xC0) == 0xC0) {
+        w--;
     }
     tmp[w] = 0;
     url_decode(tmp);
@@ -1801,179 +1892,306 @@ static int parse_upload_name(const char *hdr, char *out, size_t n)
         base = strrchr(tmp, '\\');
     }
     base = base ? base + 1 : tmp;
-    if (!base[0]) {
+    if (!base[0] || !strcmp(base, ".") || !strcmp(base, "..")) {
         return 0;
     }
     strlcpy(out, base, n);
     return 1;
 }
 
+/* Read at most *left bytes. A socket timeout is retried, then reported.
+ * Never asks for a byte past Content-Length. */
+static int upload_recv(httpd_req_t *req, char *buf, size_t cap, int *left)
+{
+    if (*left <= 0) {
+        return 0;
+    }
+    size_t want = cap < (size_t)*left ? cap : (size_t)*left;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        int r = httpd_req_recv(req, buf, want);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            return r;
+        }
+        *left -= r;
+        return r;
+    }
+    return HTTPD_SOCK_ERR_TIMEOUT;
+}
+
+static esp_err_t upload_fail(httpd_req_t *req, uint8_t *scratch, int *left, const char *status,
+                             const char *msg)
+{
+    if (scratch && left && *left > 0) {
+        while (*left > 0) {
+            int r = upload_recv(req, (char *)scratch, UP_IO, left);
+            if (r <= 0) {
+                break;
+            }
+        }
+    }
+    set_status(req, status);
+    return send_text(req, "text/plain", msg);
+}
+
 static esp_err_t handle_sdupload(httpd_req_t *req)
 {
+    if (s_up_stuck) {
+        set_status(req, "503 Service Unavailable");
+        return send_text(req, "text/plain",
+                         TR("Прошлая запись на USB ещё не закончилась. Перезагрузите радио.",
+                            "Previous USB write is still stuck. Restart the radio."));
+    }
     if (!sd_available()) {
         set_status(req, "500 Internal Server Error");
         return send_text(req, "text/plain", TR("SD-карта недоступна", "SD card not available"));
     }
-    int left = req->content_len;
-    if (left <= 0) {
-        return send_text(req, "text/plain", TR("Пустой запрос", "empty"));
+    const char *mnt = sd_write_mount();
+    if (!mnt) {
+        set_status(req, "500 Internal Server Error");
+        return send_text(req, "text/plain", TR("Нет диска", "No disk mounted"));
     }
-    char hdr[1024];
+    int left = req->content_len;
+    if (left <= 0 || left > 32 * 1024 * 1024) {
+        set_status(req, "400 Bad Request");
+        return send_text(req, "text/plain", TR("Пустой или слишком большой запрос", "empty or too large"));
+    }
+    uint8_t *scratch = heap_caps_malloc(UP_IO, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    char *hdr = heap_caps_malloc(1536, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!scratch || !hdr) {
+        free(scratch);
+        free(hdr);
+        set_status(req, "500 Internal Server Error");
+        return send_text(req, "text/plain", TR("Нет памяти", "Out of memory"));
+    }
     int hn = 0;
     int found = 0;
-    while (left > 0 && hn < (int)sizeof(hdr) - 1 && !found) {
-        int r = httpd_req_recv(req, hdr + hn, 1);
+    int preamble = 0; /* file bytes already read past the header, sitting at hdr[preamble] */
+    while (left > 0 && hn < 1535 && !found) {
+        int r = upload_recv(req, (char *)scratch, 256, &left);
         if (r <= 0) {
-            return send_text(req, "text/plain", TR("Ошибка загрузки", "Upload error"));
+            free(scratch);
+            free(hdr);
+            set_status(req, "408 Request Timeout");
+            return send_text(req, "text/plain", TR("Таймаут приёма заголовка", "Header receive timed out"));
         }
-        left -= r;
-        hn += r;
+        int copy = r;
+        if (hn + copy > 1535) {
+            copy = 1535 - hn;
+        }
+        memcpy(hdr + hn, scratch, (size_t)copy);
+        hn += copy;
         hdr[hn] = 0;
-        if (hn >= 4 && memcmp(hdr + hn - 4, "\r\n\r\n", 4) == 0) {
+        char *end = strstr(hdr, "\r\n\r\n");
+        if (end) {
             found = 1;
+            preamble = (int)((end + 4) - hdr);
         }
     }
-    char name[96] = {0};
+    char name[160] = {0};
     if (!found || !parse_upload_name(hdr, name, sizeof(name))) {
-        return send_text(req, "text/plain", TR("Не удалось декодировать", "decode failed"));
+        esp_err_t err = upload_fail(req, scratch, &left, "400 Bad Request",
+                                    TR("Не удалось разобрать имя файла", "Could not parse the file name"));
+        free(scratch);
+        free(hdr);
+        return err;
     }
-    FILE *f = NULL;
-    if (sd_create_music_file(name, &f) != ESP_OK) {
-        return send_text(req, "text/plain", TR("Не удалось создать файл", "Failed to create file"));
-    }
-    /* The file ends at "\r\n" + the boundary line (first line of the body). Cutting at
-     * the first "\r\n--" truncated binary files containing 0D 0A 2D 2D, and fwrite()
-     * errors (card full) still answered "OK". */
-    char marker[136];
+    /* File bytes end at CRLF + the opening boundary line. A bare "\r\n--" also
+     * occurs inside MP3 frames, so the whole boundary is required. */
+    char marker[180];
     int mlen = 0;
     {
         const char *eol = strstr(hdr, "\r\n");
         int bl = eol ? (int)(eol - hdr) : 0;
         if (bl <= 2 || bl > (int)sizeof(marker) - 3) {
-            fclose(f);
-            set_status(req, "400 Bad Request");
-            return send_text(req, "text/plain", TR("Неверная граница multipart", "bad multipart boundary"));
+            esp_err_t err = upload_fail(req, scratch, &left, "400 Bad Request",
+                                       TR("Неверная граница multipart", "bad multipart boundary"));
+            free(scratch);
+            free(hdr);
+            return err;
         }
         marker[0] = '\r';
         marker[1] = '\n';
         memcpy(marker + 2, hdr, (size_t)bl);
         mlen = bl + 2;
     }
-    /* Speed: 1 KB fwrite()s at odd offsets made FatFs write every 512-byte sector on
-     * its own (one SCSI WRITE10 / CMD24 each). A USB stick takes tens of ms per such
-     * write, so one track took ~20 minutes. Now the file is written in aligned 8 KB
-     * blocks (multi-sector writes). 8 KB = USB_CHUNK of usb_play.c, so the msc_host
-     * DMA transfer buffer (internal RAM) does not grow beyond what playback uses. */
-    enum { UP_RX = 4096, UP_WBLK = 8192 };
-    uint8_t *buf = heap_caps_malloc(UP_RX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    uint8_t *tmp = heap_caps_malloc(UP_RX + sizeof(marker), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    uint8_t *wb = heap_caps_malloc(UP_WBLK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf || !tmp || !wb) {
-        free(buf);
-        free(tmp);
-        free(wb);
-        fclose(f);
+    if (sd_music_vfs(name, s_up_path, sizeof(s_up_path)) != ESP_OK) {
+        esp_err_t err = upload_fail(req, scratch, &left, "400 Bad Request",
+                                    TR("Недопустимое имя файла", "Invalid file name"));
+        free(scratch);
+        free(hdr);
+        return err;
+    }
+    char note[96];
+    snprintf(note, sizeof(note), "USB upload %.80s", s_up_path);
+    crash_note_set(note);
+    sd_upload_set_busy(true);
+    player_quiesce_storage();
+    if (!s_up_dma) {
+        s_up_dma = heap_caps_malloc(UP_IO, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    }
+    if (!s_up_rx) {
+        s_up_rx = heap_caps_malloc(UP_IO, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (!s_up_q) {
+        s_up_q = xQueueCreate(1, sizeof(up_op_t));
+    }
+    if (!s_up_ack) {
+        s_up_ack = xSemaphoreCreateBinary();
+    }
+    if (!s_up_dma || !s_up_rx || !s_up_q || !s_up_ack) {
+        sd_upload_set_busy(false);
+        crash_note_clear();
+        free(scratch);
+        free(hdr);
+        set_status(req, "500 Internal Server Error");
+        return send_text(req, "text/plain",
+                         TR("Нет внутренней памяти для записи USB", "No internal RAM for the USB write"));
+    }
+    s_up_err = 0;
+    if (xTaskCreatePinnedToCore(usb_writer, "usbwr", 8192, NULL, NR_PRIO_NET, NULL, NR_CORE_NET) != pdPASS) {
+        sd_upload_set_busy(false);
+        crash_note_clear();
+        free(scratch);
+        free(hdr);
+        set_status(req, "500 Internal Server Error");
+        return send_text(req, "text/plain", TR("Не удалось запустить запись", "Could not start the writer"));
+    }
+    if (!up_wait_ack() || s_up_err) {
+        sd_upload_set_busy(false);
+        crash_note_clear();
+        free(scratch);
+        free(hdr);
+        set_status(req, s_up_stuck ? "504 Gateway Timeout" : "500 Internal Server Error");
+        return send_text(req, "text/plain",
+                         s_up_stuck ? TR("Запись на USB не ответила (таймаут)", "USB write timed out")
+                                    : TR("Не удалось создать файл на USB. Нужен FAT32.",
+                                         "Could not create the file on the USB stick. It must be FAT32."));
+    }
+    uint8_t *hold = heap_caps_malloc((size_t)mlen + UP_IO, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!hold) {
+        up_op_t end = {.n = 0, .op = 2};
+        (void)xQueueSend(s_up_q, &end, pdMS_TO_TICKS(1000));
+        (void)up_wait_ack();
+        sd_upload_set_busy(false);
+        crash_note_clear();
+        free(scratch);
+        free(hdr);
         set_status(req, "500 Internal Server Error");
         return send_text(req, "text/plain", TR("Нет памяти", "Out of memory"));
     }
-    setvbuf(f, NULL, _IONBF, 0);  // blocks go straight to FatFs
-    int wn = 0;                   // bytes waiting in wb
-    int holdn = 0;  // bytes kept at the start of tmp (possible partial marker)
-    bool done = false, werr = false;
+    int holdn = 0;
+    if (preamble >= 0 && preamble < hn) {
+        holdn = hn - preamble;
+        if (holdn > mlen + UP_IO) {
+            holdn = mlen + UP_IO;
+        }
+        if (holdn > 0) {
+            memcpy(hold, hdr + preamble, (size_t)holdn);
+        }
+    }
+    free(hdr);
+    hdr = NULL;
+    bool cut_done = false;
+    bool feed_err = false;
     int64_t t0 = esp_timer_get_time();
     int total = 0;
-#define UP_PUT(src, n)                                                             \
-    do {                                                                           \
-        const uint8_t *s_ = (src);                                                 \
-        int n_ = (n);                                                              \
-        while (n_ > 0 && !werr) {                                                  \
-            int c_ = UP_WBLK - wn < n_ ? UP_WBLK - wn : n_;                        \
-            memcpy(wb + wn, s_, (size_t)c_);                                       \
-            wn += c_;                                                              \
-            s_ += c_;                                                              \
-            n_ -= c_;                                                              \
-            if (wn == UP_WBLK) {                                                   \
-                if (fwrite(wb, 1, UP_WBLK, f) != UP_WBLK) {                        \
-                    werr = true;                                                   \
-                }                                                                  \
-                total += wn;                                                       \
-                wn = 0;                                                            \
-            }                                                                      \
-        }                                                                          \
-    } while (0)
-    while (left > 0 && !done) {
-        int want = left > UP_RX ? UP_RX : left;
-        int r = httpd_req_recv(req, (char *)buf, (size_t)want);
-        if (r <= 0) {
-            fclose(f);
-            free(buf);
-            free(tmp);
-            free(wb);
-            set_status(req, "400 Bad Request");
-            return send_text(req, "text/plain", TR("Ошибка загрузки", "Upload error"));
+    while (!cut_done && !feed_err && !s_up_err && (left > 0 || holdn > 0)) {
+        if (left > 0 && holdn < mlen) {
+            int r = upload_recv(req, (char *)scratch, UP_IO, &left);
+            if (r <= 0) {
+                feed_err = true;
+                break;
+            }
+            if (holdn + r > mlen + UP_IO) {
+                feed_err = true;
+                break;
+            }
+            memcpy(hold + holdn, scratch, (size_t)r);
+            holdn += r;
+        } else if (left > 0 && holdn <= mlen + UP_IO - 1) {
+            int space = mlen + UP_IO - holdn;
+            int r = upload_recv(req, (char *)scratch, (size_t)space > UP_IO ? UP_IO : (size_t)space, &left);
+            if (r <= 0) {
+                feed_err = true;
+                break;
+            }
+            memcpy(hold + holdn, scratch, (size_t)r);
+            holdn += r;
         }
-        left -= r;
-        memcpy(tmp + holdn, buf, (size_t)r);
-        int tot = holdn + r;
         int cut = -1;
-        for (int i = 0; i + mlen <= tot; i++) {
-            if (tmp[i] == '\r' && memcmp(tmp + i, marker, (size_t)mlen) == 0) {
+        for (int i = 0; i + mlen <= holdn; i++) {
+            if (hold[i] == '\r' && memcmp(hold + i, marker, (size_t)mlen) == 0) {
                 cut = i;
                 break;
             }
         }
-        int wr;
+        int wr = (cut >= 0) ? cut : (left > 0 ? holdn - (mlen - 1) : holdn);
         if (cut >= 0) {
-            wr = cut;
-            done = true;
-        } else {
-            wr = tot - (mlen - 1);  // keep a possible partial marker for the next round
-            if (wr < 0) {
-                wr = 0;
-            }
+            cut_done = true;
         }
-        if (wr > 0) {
-            UP_PUT(tmp, wr);
-            if (werr) {
+        if (wr < 0) {
+            wr = 0;
+        }
+        int off = 0;
+        while (off < wr && !feed_err && !s_up_err) {
+            int n = wr - off > UP_IO ? UP_IO : wr - off;
+            memcpy(s_up_rx, hold + off, (size_t)n);
+            up_op_t op = {.n = n, .op = 1};
+            if (xQueueSend(s_up_q, &op, pdMS_TO_TICKS(UP_WAIT_MS)) != pdTRUE || !up_wait_ack()) {
+                feed_err = true;
                 break;
             }
+            off += n;
+            total += n;
         }
-        holdn = done ? 0 : tot - wr;
-        memmove(tmp, tmp + wr, (size_t)holdn);
-    }
-    if (!done && !werr && holdn > 0) {
-        UP_PUT(tmp, holdn);  // no closing boundary: keep what came
-    }
-#undef UP_PUT
-    if (!werr && wn > 0) {
-        if (fwrite(wb, 1, (size_t)wn, f) != (size_t)wn) {
-            werr = true;
+        if (cut_done) {
+            holdn = 0;
+        } else {
+            holdn -= wr;
+            if (holdn > 0) {
+                memmove(hold, hold + wr, (size_t)holdn);
+            }
         }
-        total += wn;
+        if (!cut_done && left == 0) {
+            break;
+        }
     }
-    {
-        int ms = (int)((esp_timer_get_time() - t0) / 1000);
-        ESP_LOGI(TAG, "upload %s: %d B in %d ms (%d KB/s)", name, total, ms,
-                 ms > 0 ? (int)((int64_t)total * 1000 / 1024 / ms) : 0);
+    free(hold);
+    if (!s_up_stuck) {
+        up_op_t end = {.n = 0, .op = 2};
+        if (xQueueSend(s_up_q, &end, pdMS_TO_TICKS(UP_WAIT_MS)) != pdTRUE || !up_wait_ack()) {
+            feed_err = true;
+        }
     }
-    free(tmp);
-    free(wb);
-    while (left > 0) {  // drain the rest of the request (closing boundary)
-        int r = httpd_req_recv(req, (char *)buf, left > UP_RX ? UP_RX : (size_t)left);
+    while (left > 0 && !s_up_stuck) {
+        int r = upload_recv(req, (char *)scratch, UP_IO, &left);
         if (r <= 0) {
             break;
         }
-        left -= r;
     }
-    free(buf);
-    if (fclose(f) != 0) {
-        werr = true;
+    free(scratch);
+    sd_upload_set_busy(false);
+    int ms = (int)((esp_timer_get_time() - t0) / 1000);
+    ESP_LOGI(TAG, "upload %s -> %s: %d B in %d ms err=%d feed=%d stuck=%d",
+             name, s_up_path, total, ms, s_up_err, feed_err, s_up_stuck);
+    if (s_up_stuck) {
+        set_status(req, "504 Gateway Timeout");
+        return send_text(req, "text/plain",
+                         TR("Запись на USB не ответила. Радио можно перезагрузить.",
+                            "USB write did not answer. Restart the radio if uploads stay stuck."));
     }
-    if (werr) {
-        sd_scan();
-        set_status(req, "500 Internal Server Error");
-        return send_text(req, "text/plain", TR("Ошибка записи (карта заполнена?)", "write failed (card full?)"));
+    if (feed_err || s_up_err) {
+        crash_note_clear();
+        set_status(req, feed_err ? "408 Request Timeout" : "500 Internal Server Error");
+        return send_text(req, "text/plain",
+                         feed_err ? TR("Таймаут приёма файла", "Timed out while receiving the file")
+                                  : TR("Ошибка записи на USB (FAT32? место?)",
+                                       "USB write failed (FAT32? disk full?)"));
     }
+    crash_note_clear();
     sd_scan();
     sd_rebuild_stations();
     ui_redraw();
@@ -2675,14 +2893,15 @@ esp_err_t web_start(bool setup_mode)
     cfg.server_port = 80;
     cfg.max_uri_handlers = sizeof(k_uris) / sizeof(k_uris[0]) + 4;
     cfg.stack_size = 8192;
+    /* One server task. 3 sockets dropped a plain GET while an upload was open. */
+    cfg.max_open_sockets = 7;
     /* Stack must be internal: response headers live there, and Wi-Fi DMA
      * stalls forever on a PSRAM pointer. I2S DMA is small enough that 8 KB fits. */
     cfg.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     cfg.task_priority = NR_PRIO_WEB;
     cfg.core_id = NR_CORE_WEB;
-    cfg.max_open_sockets = 3;
     cfg.lru_purge_enable = true;
-    cfg.recv_wait_timeout = 30;
+    cfg.recv_wait_timeout = 8;
     cfg.send_wait_timeout = 10;
     esp_err_t err = httpd_start(&s_httpd, &cfg);
     if (err != ESP_OK) {

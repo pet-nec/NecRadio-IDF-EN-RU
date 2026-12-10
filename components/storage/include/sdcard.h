@@ -32,6 +32,15 @@ bool sd_playing_is_usb(void);
 int sd_playing_index(void);
 void sd_set_playing(int idx);
 bool sd_delete(int idx);
+/* One FatFs volume is not safe for a reader and a writer at once. */
+void sd_fs_lock(void);
+void sd_fs_unlock(void);
+void sd_upload_set_busy(bool on);
+bool sd_upload_busy(void);
+/* "/usb" when the stick is the only volume, otherwise "/sd" when a card is in. */
+const char *sd_write_mount(void);
+/* Build "<mount>/music/<name>" and create the folder. Name is a single file name. */
+esp_err_t sd_music_vfs(const char *name, char *vfs, size_t n);
 esp_err_t sd_create_music_file(const char *name, FILE **out);
 void sd_vfs_from_card(const char *card_path, char *out, size_t n);
 bool sd_find_mayak(int hour, char *card_path, size_t n);

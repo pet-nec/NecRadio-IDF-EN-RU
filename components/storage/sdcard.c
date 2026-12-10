@@ -4,6 +4,7 @@
 #include "board.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
@@ -50,6 +51,49 @@ static int s_n;
 static int s_play = -1;
 static char s_play_path[160];
 static char s_browse[160];
+static SemaphoreHandle_t s_fs;
+static volatile int s_upload_busy;
+
+void sd_fs_lock(void)
+{
+    if (!s_fs) {
+        s_fs = xSemaphoreCreateMutex();
+    }
+    if (s_fs) {
+        xSemaphoreTake(s_fs, portMAX_DELAY);
+    }
+}
+
+void sd_fs_unlock(void)
+{
+    if (s_fs) {
+        xSemaphoreGive(s_fs);
+    }
+}
+
+void sd_upload_set_busy(bool on)
+{
+    s_upload_busy = on ? 1 : 0;
+}
+
+bool sd_upload_busy(void)
+{
+    return s_upload_busy != 0;
+}
+
+const char *sd_write_mount(void)
+{
+    if (s_mount && s_mount[0]) {
+        return s_mount;
+    }
+    if (s_sd) {
+        return SD_MOUNT;
+    }
+    if (s_usb) {
+        return USB_MOUNT;
+    }
+    return NULL;
+}
 
 static bool audio_ext(const char *name)
 {
@@ -869,24 +913,41 @@ bool sd_delete(int idx)
     return true;
 }
 
+esp_err_t sd_music_vfs(const char *name, char *vfs, size_t n)
+{
+    if ((!s_sd && !s_usb) || !name || !vfs || n < 16) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!name[0] || strchr(name, '/') || strchr(name, '\\') || strchr(name, ':') ||
+        !strcmp(name, ".") || !strcmp(name, "..")) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *mnt = sd_write_mount();
+    if (!mnt) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    char music[32];
+    snprintf(music, sizeof(music), "%s/music", mnt);
+    mkdir(mnt, 0775);
+    mkdir(music, 0775);
+    int wr = snprintf(vfs, n, "%s/music/%s", mnt, name);
+    if (wr < 0 || (size_t)wr >= n) {
+        vfs[0] = 0;
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return ESP_OK;
+}
+
 esp_err_t sd_create_music_file(const char *name, FILE **out)
 {
-    if ((!s_sd && !s_usb) || !name || !out) {
+    if (!out) {
         return ESP_ERR_INVALID_ARG;
     }
-    const char *base = strrchr(name, '/');
-    base = base ? base + 1 : name;
-    if (!base[0] || strchr(base, '\\')) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    mkdir(s_mount[0] ? s_mount : SD_MOUNT, 0775);
-    char music[32];
-    snprintf(music, sizeof(music), "%s/music", s_mount);
-    mkdir(music, 0775);
     char vfs[192];
-    char nbuf[140];
-    strlcpy(nbuf, base, sizeof(nbuf));
-    snprintf(vfs, sizeof(vfs), "%s/music/%s", s_mount, nbuf);
+    esp_err_t err = sd_music_vfs(name, vfs, sizeof(vfs));
+    if (err != ESP_OK) {
+        return err;
+    }
     *out = fopen(vfs, "wb");
     return *out ? ESP_OK : ESP_FAIL;
 }

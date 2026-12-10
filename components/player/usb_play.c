@@ -290,7 +290,7 @@ static int play_one(int idx, uint8_t **pcm, uint32_t *pcm_cap)
         return -1;
     }
 
-    while (!s_stop && have > 0) {
+    while (!s_stop && have > 0 && !sd_upload_busy()) {
         while (s_paused && !s_stop) {
             vTaskDelay(pdMS_TO_TICKS(20));
         }
