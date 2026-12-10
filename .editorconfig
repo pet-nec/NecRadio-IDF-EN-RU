@@ -1,0 +1,7 @@
+# cmd.exe reads a UTF-8 BOM as part of the first command ("я╗┐@echo off"),
+# so batch files must be plain UTF-8 with CRLF.
+root = true
+
+[*.bat]
+charset = utf-8
+end_of_line = crlf

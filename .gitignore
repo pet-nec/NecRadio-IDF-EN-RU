@@ -54,7 +54,3 @@ components/app/include/fw_version.h
 !data/en/net_ok.mp3
 !data/en/net_ok.wav
 !components/player/clips/en/doorbell.wav
-
-# Local-only publish helper
-publish.bat
-release.bat
