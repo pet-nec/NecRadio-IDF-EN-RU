@@ -2025,7 +2025,7 @@ static esp_err_t handle_sdupload(httpd_req_t *req)
         return err;
     }
     char note[96];
-    snprintf(note, sizeof(note), "USB upload %s", s_up_path);
+    snprintf(note, sizeof(note), "USB upload %.80s", s_up_path);
     crash_note_set(note);
     sd_upload_set_busy(true);
     player_quiesce_storage();
