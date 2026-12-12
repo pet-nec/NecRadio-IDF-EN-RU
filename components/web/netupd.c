@@ -438,7 +438,18 @@ static void install_task(void *arg)
 static void run_install(void)
 {
     s_inst_running = true;
-    if (xTaskCreatePinnedToCore(install_task, "netinst", 6144, NULL, NR_PRIO_UI, NULL, NR_CORE_NET) != pdPASS) {
+    /* the stream (TLS, HTTP and decoder buffers) holds internal RAM in pieces: stop it
+     * first, then give the heap a moment to merge before asking for the 6 KB stack */
+    player_stop();
+    BaseType_t ok = pdFAIL;
+    for (int i = 0; i < 15 && ok != pdPASS; i++) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        ok = xTaskCreatePinnedToCore(install_task, "netinst", 6144, NULL, NR_PRIO_UI, NULL, NR_CORE_NET);
+    }
+    if (ok != pdPASS) {
+        ESP_LOGW(TAG, "install task: no internal RAM (free %u, largest %u)",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         s_inst_running = false;
         snprintf(s_err, sizeof(s_err), TR("нет памяти", "no memory"));
         s_state = NU_IDLE;

@@ -18,6 +18,7 @@
 #include "app_features.h"
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -89,25 +90,25 @@ static char s_token[96];
 static char s_uid[24];
 static volatile bool s_login_active;
 static char s_login_code[24];
-static char s_login_url[64];
-static char s_device_code[160];
+EXT_RAM_BSS_ATTR static char s_login_url[64];
+EXT_RAM_BSS_ATTR static char s_device_code[160];
 static int64_t s_login_dead_us;
 static int64_t s_login_next_us;
 static int s_login_int_s = 5;
 
 /* wave */
-static ya_track_t s_queue[YA_QMAX];
+EXT_RAM_BSS_ATTR static ya_track_t s_queue[YA_QMAX];
 static int s_qn;
 static int s_qi = -1;
-static char s_batch[80];
+EXT_RAM_BSS_ATTR static char s_batch[80];
 static bool s_radio_started;
 
 /* what plays (read by the UI / web under s_mux) */
-static ya_track_t s_cur;
+EXT_RAM_BSS_ATTR static ya_track_t s_cur;
 static volatile uint32_t s_gen_play; /* player_gen() of our track, 0 = none */
 static volatile ya_state_t s_state;
-static char s_err[80];
-static char s_status_buf[64];
+EXT_RAM_BSS_ATTR static char s_err[80];
+EXT_RAM_BSS_ATTR static char s_status_buf[64];
 
 static void lock(void) { xSemaphoreTake(s_mux, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mux); }

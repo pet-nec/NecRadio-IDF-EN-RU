@@ -14,6 +14,7 @@
 #include "dlna.h"
 
 #include "app_cores.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -48,8 +49,8 @@ static SemaphoreHandle_t s_mux;
 static char s_udn[48];  /* "uuid:..." from the Wi-Fi MAC */
 static char *s_uri;     /* AVTransportURI (unescaped), PSRAM */
 static char *s_meta;    /* AVTransportURIMetaData (unescaped DIDL-Lite), PSRAM */
-static char s_title[128];
-static char s_artist[96];
+EXT_RAM_BSS_ATTR static char s_title[128];
+EXT_RAM_BSS_ATTR static char s_artist[96];
 static uint32_t s_own_gen; /* player_gen() of our stream, 0 = none */
 static int s_mute;
 static int s_mute_vol = -1;
