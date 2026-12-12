@@ -2,6 +2,7 @@
 #include "dlna.h"
 
 #include "app_cores.h"
+#include "nr_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -440,8 +441,9 @@ static void load_saved(void)
     nvs_close(nvs);
 }
 
-static void store_saved(void)
+static void store_saved_write(void *unused)
 {
+    (void)unused;
     nvs_handle_t nvs;
     if (nvs_open("dlna", NVS_READWRITE, &nvs) != ESP_OK) {
         return;
@@ -458,6 +460,12 @@ static void store_saved(void)
     }
     nvs_commit(nvs);
     nvs_close(nvs);
+}
+
+/* called from the DLNA task (PSRAM stack): the write goes through nr_flash_call() */
+static void store_saved(void)
+{
+    nr_flash_call(store_saved_write, NULL);
 }
 
 static int saved_has(const char *loc)

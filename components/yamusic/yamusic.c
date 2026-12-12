@@ -33,6 +33,7 @@
 #include "logo.h"
 #include "mbedtls/base64.h"
 #include "mbedtls/md.h"
+#include "nr_flash.h"
 #include "nr_lang.h"
 #include "nvs.h"
 #include "player.h"
@@ -318,24 +319,15 @@ static void token_write(void)
 /* The yamusic task stack lives in PSRAM, and flash writes with such a stack
    abort (cache is off during the write). Do the NVS write in a short task
    with an internal-RAM stack and wait for it. */
-static void token_write_task(void *arg)
+static void token_write_cb(void *unused)
 {
+    (void)unused;
     token_write();
-    xSemaphoreGive((SemaphoreHandle_t)arg);
-    vTaskDelete(NULL);
 }
 
 static void token_save(void)
 {
-    SemaphoreHandle_t done = xSemaphoreCreateBinary();
-    if (done && xTaskCreate(token_write_task, "ya_nvs", 3072, done, 2, NULL) == pdPASS) {
-        xSemaphoreTake(done, portMAX_DELAY);
-    } else {
-        ESP_LOGE(TAG, "token save: no task");
-    }
-    if (done) {
-        vSemaphoreDelete(done);
-    }
+    nr_flash_call(token_write_cb, NULL);
 }
 
 /* ------------------------------------------------------------------ account */

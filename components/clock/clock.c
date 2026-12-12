@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_sntp.h"
 #include "nvs.h"
+#include "nr_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
@@ -200,15 +201,28 @@ static bool tz_name_posix(const char *name, char *out, size_t n)
 static char s_tz_manual[48];
 static volatile bool s_tz_resync;
 
-static void tz_nvs_save(const char *key, const char *val)
+typedef struct {
+    const char *key;
+    const char *val;
+} tz_kv_t;
+
+static void tz_nvs_write(void *p)
 {
+    const tz_kv_t *kv = (const tz_kv_t *)p;
     nvs_handle_t h;
     if (nvs_open("clock", NVS_READWRITE, &h) != ESP_OK) {
         return;
     }
-    nvs_set_str(h, key, val ? val : "");
+    nvs_set_str(h, kv->key, kv->val ? kv->val : "");
     nvs_commit(h);
     nvs_close(h);
+}
+
+/* the clock task has a PSRAM stack: the write goes through nr_flash_call() */
+static void tz_nvs_save(const char *key, const char *val)
+{
+    tz_kv_t kv = {.key = key, .val = val};
+    nr_flash_call(tz_nvs_write, &kv);
 }
 
 static void tz_nvs_load(void)
