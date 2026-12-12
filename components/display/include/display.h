@@ -63,6 +63,7 @@
 
 #define LOGO_WIDTH  UX(70)
 #define LOGO_HEIGHT UY(48)
+#define COVER_SIDE  UY(124)  /* album cover on the Yandex tab */
 #define LOGO_X      (TFT_W - LOGO_WIDTH - 6)
 #define LOGO_Y      4
 
@@ -85,6 +86,7 @@ typedef struct {
     const char *weekday;
     const char *alarm;
     const uint16_t *logo_pix;
+    int ya_logo; /* Yandex Music plays: its sign instead of the station logo */
     int weather_fetched;
     int weather_code;
     float weather_temp;
@@ -197,6 +199,23 @@ typedef struct {
 } display_bt_info_t;
 
 void display_draw_bt(const display_bt_info_t *info);
+
+/* Yandex Music tab (Music Assistant via Home Assistant plays on the DLNA renderer) */
+typedef struct {
+    int pwr_on;
+    int playing;        /* PAUSE on the play button */
+    int progress;       /* permille, -1 hides the bar */
+    const char *status;
+    const char *artist;
+    const char *title;
+    const uint16_t *cover; /* COVER_SIDE x COVER_SIDE RGB565, NULL = placeholder */
+    int cover_side;
+    int volume;            /* 0..100 */
+} display_ya_info_t;
+
+void display_draw_ya(const display_ya_info_t *info);
+/* 0 none, 1 MY WAVE, 2 PREV, 3 PLAY/PAUSE, 4 STOP, 5 NEXT */
+int display_ya_hit(int x, int y);
 
 typedef struct {
     int pwr_on;

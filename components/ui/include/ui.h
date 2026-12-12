@@ -7,6 +7,7 @@ void ui_media_label(char *buf, size_t n, int compact);
 void ui_start(void);
 void ui_start_setup_ap(void);
 void ui_enter_bt(void);
+void ui_enter_ya(void);
 void ui_enter_fm(void);
 void ui_enter_dlna(void);
 void ui_enter_weather(void);

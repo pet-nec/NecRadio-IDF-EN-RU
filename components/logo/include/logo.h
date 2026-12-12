@@ -11,3 +11,9 @@ const char *logo_url(void);              /* what is showing or being fetched */
 bool logo_ready(void);
 const uint16_t *logo_pixels(void);
 void logo_set_redraw(void (*fn)(void));
+/* Album cover for the Yandex tab: square logo_cover_side() px, RGB565; NULL = none yet.
+ * Music Assistant image-proxy / Yandex avatar links are fetched at 200x200. */
+void logo_cover_request(const char *url);
+void logo_cover_clear(void);
+const uint16_t *logo_cover_pixels(void);
+int logo_cover_side(void);

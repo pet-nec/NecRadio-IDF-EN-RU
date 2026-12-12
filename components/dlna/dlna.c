@@ -1348,6 +1348,9 @@ void dlna_cursor(int step)
 }
 void dlna_play_adjacent(int dir)
 {
+    if (dlna_renderer_owns()) {
+        return; /* the control point (Music Assistant...) has the queue */
+    }
     post(DQ_ADJ, dir);
 }
 void dlna_power(bool on)
@@ -1356,6 +1359,9 @@ void dlna_power(bool on)
 }
 void dlna_handle_eof(void)
 {
+    if (dlna_renderer_owns()) {
+        return; /* the control point sees STOPPED and goes on itself */
+    }
     post(DQ_EOF, 0);
 }
 

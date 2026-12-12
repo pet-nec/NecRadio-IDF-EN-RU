@@ -34,6 +34,7 @@
 #include "wifi_sta.h"
 #include "weather.h"
 #include "mqttlink.h"
+#include "yamusic.h"
 #include "netupd.h"
 #include "esp_ota_ops.h"
 #include "esp_app_format.h"
@@ -609,6 +610,7 @@ static esp_err_t handle_status(httpd_req_t *req)
              (player_is_playing() || bt_playing() || fm_is_on()) ? "true" : "false",
              player_volume(), player_buffer_percent(), tpos, tdur, tpm, ip, title_esc, artist_esc, codec, media_esc,
              player_source() == SRC_SD ? "sd" : (player_source() == SRC_DLNA ? "dlna" :
+             player_source() == SRC_YANDEX ? "yandex" :
              (player_source() == SRC_FM ? "fm" : (player_source() == SRC_BT ? "bt" : "stream"))),
              bt_present() ? "true" : "false", bt_is_on() ? "true" : "false",
              bt_connected() ? "true" : "false", bt_playing() ? "true" : "false",
@@ -730,10 +732,68 @@ static esp_err_t handle_srcpower(httpd_req_t *req)
         } else {
             bt_link_stop();
         }
+    } else if (strcmp(src, "yandex") == 0) {
+        player_source_power(SRC_YANDEX, on);
+        if (on) {
+            ui_enter_ya();
+        }
     }
     ui_web_activity();
     ui_redraw();
     return send_ok(req);
+}
+
+/* Yandex Music tab: /api/ya[?c=wave|pp|stop|next|restart|like|login|cancel|logout]
+ * [&token=...]; answers the state as JSON */
+static esp_err_t handle_ya(httpd_req_t *req)
+{
+    char c[16];
+    bool bad_token = false;
+    if (query_get(req, "c", c, sizeof(c))) {
+        if (!strcmp(c, "wave")) {
+            ya_wave();
+        } else if (!strcmp(c, "pp")) {
+            ya_pp();
+        } else if (!strcmp(c, "stop")) {
+            ya_stop();
+        } else if (!strcmp(c, "next")) {
+            ya_next();
+        } else if (!strcmp(c, "restart")) {
+            ya_restart();
+        } else if (!strcmp(c, "like")) {
+            ya_like();
+        } else if (!strcmp(c, "login")) {
+            ya_login_start();
+        } else if (!strcmp(c, "cancel")) {
+            ya_login_cancel();
+        } else if (!strcmp(c, "logout")) {
+            ya_logout();
+        }
+        ui_web_activity();
+        ui_redraw();
+    }
+    char *tok = malloc(160);
+    if (tok && query_get(req, "token", tok, 160)) {
+        bad_token = !ya_set_token(tok);
+    }
+    if (tok) {
+        memset(tok, 0, 160);
+        free(tok);
+    }
+    char *j = heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!j) {
+        return httpd_resp_send_500(req);
+    }
+    ya_status_json(j, 2000);
+    if (bad_token) {
+        size_t n = strlen(j);
+        if (n > 1 && n < 1990) {
+            strcpy(j + n - 1, ",\"badToken\":true}");
+        }
+    }
+    esp_err_t e = send_text(req, "application/json", j);
+    free(j);
+    return e;
 }
 
 static esp_err_t handle_next(httpd_req_t *req)
@@ -1052,6 +1112,8 @@ static esp_err_t handle_savesettings(httpd_req_t *req)
             s->autoplay_src = SRC_SD;
             if (query_get(req, "sdpath", s->autoplay_url, sizeof(s->autoplay_url))) {
             }
+        } else if (strcmp(tmp, "yandex") == 0) {
+            s->autoplay_src = SRC_YANDEX;
         } else if (strcmp(tmp, "dlna") == 0) {
             s->autoplay_src = SRC_DLNA;
             if (player_source() == SRC_DLNA && player_last_url()[0]) {
@@ -2785,6 +2847,7 @@ static const httpd_uri_t k_uris[] = {
     {.uri = "/api/saveweather", .method = HTTP_GET, .handler = handle_saveweather},
     {.uri = "/api/clock", .method = HTTP_GET, .handler = handle_clock},
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
+    {.uri = "/api/ya", .method = HTTP_GET, .handler = handle_ya},
     {.uri = "/api/touchcal", .method = HTTP_GET, .handler = handle_touchcal},
     {.uri = "/api/tzlist", .method = HTTP_GET, .handler = handle_tzlist},
     {.uri = "/api/tzset", .method = HTTP_GET, .handler = handle_tzset},
@@ -2947,7 +3010,7 @@ esp_err_t web_start(bool setup_mode)
     }
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
-    cfg.max_uri_handlers = sizeof(k_uris) / sizeof(k_uris[0]) + 4;
+    cfg.max_uri_handlers = sizeof(k_uris) / sizeof(k_uris[0]) + 4 + 8; /* + DLNA renderer */
     cfg.stack_size = 8192;
     /* One server task. 3 sockets dropped a plain GET while an upload was open. */
     cfg.max_open_sockets = 7;
@@ -2979,6 +3042,9 @@ esp_err_t web_start(bool setup_mode)
         captive_start();  /* phones: "sign in to network" opens the setup page */
     } else {
         netupd_start();
+        if (dlna_renderer_start(s_httpd) != ESP_OK) {
+            ESP_LOGW(TAG, "DLNA renderer not started");
+        }
     }
     ESP_LOGI(TAG, "http:// on :80  %u routes int=%u dma=%u",
              (unsigned)(sizeof(k_uris) / sizeof(k_uris[0])),

@@ -36,3 +36,9 @@ const char *dlna_saved_url(int idx);
 const char *dlna_row_name(int idx);
 bool dlna_row_folder(int idx);
 bool dlna_row_playing(int idx);
+
+/* DLNA MediaRenderer (dlna_renderer.c): Music Assistant / Home Assistant play streams on
+ * the radio. server = the main httpd_handle_t (port 80); also starts SSDP. */
+esp_err_t dlna_renderer_start(void *server);
+/* true while the current SRC_DLNA stream was started by a renderer client */
+bool dlna_renderer_owns(void);

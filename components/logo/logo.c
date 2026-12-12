@@ -34,6 +34,41 @@ EXT_RAM_BSS_ATTR static uint16_t s_pix[LOGO_N_MAX];   /* what the display shows 
 /* decoders draw here; copied to s_pix only if the request is still current, so a
  * late download of the previous station can no longer paint over the new one */
 EXT_RAM_BSS_ATTR static uint16_t s_work[LOGO_N_MAX];
+
+/* Album cover (Yandex / Music Assistant): square, COVER_SIDE px; same decoders */
+#define COVER_SIDE_MAX ((124L * 320 + UI_BASE_H / 2) / UI_BASE_H)
+EXT_RAM_BSS_ATTR static uint16_t s_cpix[COVER_SIDE_MAX * COVER_SIDE_MAX];
+EXT_RAM_BSS_ATTR static uint16_t s_cwork[COVER_SIDE_MAX * COVER_SIDE_MAX];
+static volatile bool s_cover_ready;
+static volatile bool s_cover_need;
+static char s_cover_url[256];
+static char s_cover_loaded[256];
+static volatile uint32_t s_cover_gen;
+static int s_cover_fail;
+static TickType_t s_cover_retry_at;
+
+/* where the decoders draw: the logo work buffer or the cover work buffer */
+static int s_tw;
+static int s_th;
+static uint16_t *s_tgt;
+
+static void target_logo(void)
+{
+    s_tw = LOGO_WIDTH;
+    s_th = LOGO_HEIGHT;
+    s_tgt = s_work;
+}
+
+static void target_cover(void)
+{
+    int side = COVER_SIDE;
+    if (side > COVER_SIDE_MAX) {
+        side = COVER_SIDE_MAX;
+    }
+    s_tw = side;
+    s_th = side;
+    s_tgt = s_cwork;
+}
 static bool s_ready;
 static bool s_need;
 static bool s_busy;
@@ -111,8 +146,8 @@ static void clear_pix(void)
 
 static void clear_work(void)
 {
-    for (int i = 0; i < LOGO_N; i++) {
-        s_work[i] = COL_BG;
+    for (int i = 0; i < s_tw * s_th; i++) {
+        s_tgt[i] = COL_BG;
     }
 }
 
@@ -121,33 +156,33 @@ static void logo_fit(uint32_t sw, uint32_t sh, int *ox, int *oy, int *dw, int *d
     if (sw == 0 || sh == 0) {
         *ox = 0;
         *oy = 0;
-        *dw = LOGO_WIDTH;
-        *dh = LOGO_HEIGHT;
+        *dw = s_tw;
+        *dh = s_th;
         return;
     }
-    if (sw * (uint32_t)LOGO_HEIGHT > sh * (uint32_t)LOGO_WIDTH) {
-        *dw = LOGO_WIDTH;
-        *dh = (int)((sh * (uint32_t)LOGO_WIDTH) / sw);
+    if (sw * (uint32_t)s_th > sh * (uint32_t)s_tw) {
+        *dw = s_tw;
+        *dh = (int)((sh * (uint32_t)s_tw) / sw);
         if (*dh < 1) {
             *dh = 1;
         }
     } else {
-        *dh = LOGO_HEIGHT;
-        *dw = (int)((sw * (uint32_t)LOGO_HEIGHT) / sh);
+        *dh = s_th;
+        *dw = (int)((sw * (uint32_t)s_th) / sh);
         if (*dw < 1) {
             *dw = 1;
         }
     }
-    *ox = (LOGO_WIDTH - *dw) / 2;
-    *oy = (LOGO_HEIGHT - *dh) / 2;
+    *ox = (s_tw - *dw) / 2;
+    *oy = (s_th - *dh) / 2;
 }
 
 static void put_px(int dx, int dy, uint8_t r, uint8_t g, uint8_t b)
 {
-    if (dx < 0 || dy < 0 || dx >= LOGO_WIDTH || dy >= LOGO_HEIGHT) {
+    if (dx < 0 || dy < 0 || dx >= s_tw || dy >= s_th) {
         return;
     }
-    s_work[dy * LOGO_WIDTH + dx] = rgb565(r, g, b);
+    s_tgt[dy * s_tw + dx] = rgb565(r, g, b);
 }
 
 static void put_a(int dx, int dy, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
@@ -343,8 +378,8 @@ static bool decode_png(const uint8_t *data, int len)
                 if (dx2 <= dx) {
                     dx2 = dx + 1;
                 }
-                for (int yy = dy; yy < dy2 && yy < LOGO_HEIGHT; yy++) {
-                    for (int xx = dx; xx < dx2 && xx < LOGO_WIDTH; xx++) {
+                for (int yy = dy; yy < dy2 && yy < s_th; yy++) {
+                    for (int xx = dx; xx < dx2 && xx < s_tw; xx++) {
                         put_a(xx, yy, pr, pg, pb, pa);
                     }
                 }
@@ -648,8 +683,8 @@ static bool decode_gif(const uint8_t *data, int len)
             if (dx2 <= dx) {
                 dx2 = dx + 1;
             }
-            for (int yy = dy; yy < dy2 && yy < LOGO_HEIGHT; yy++) {
-                for (int xx = dx; xx < dx2 && xx < LOGO_WIDTH; xx++) {
+            for (int yy = dy; yy < dy2 && yy < s_th; yy++) {
+                for (int xx = dx; xx < dx2 && xx < s_tw; xx++) {
                     put_px(xx, yy, pr, pg, pb);
                 }
             }
@@ -702,10 +737,10 @@ static int logo_jpg_out(JDEC *jd, void *bitmap, JRECT *rect)
             if (dx2 <= dx) {
                 dx2 = dx + 1;
             }
-            for (int yy = dy; yy < dy2 && yy < LOGO_HEIGHT; yy++) {
-                for (int xx = dx; xx < dx2 && xx < LOGO_WIDTH; xx++) {
+            for (int yy = dy; yy < dy2 && yy < s_th; yy++) {
+                for (int xx = dx; xx < dx2 && xx < s_tw; xx++) {
                     if (xx >= 0 && yy >= 0) {
-                        s_work[yy * LOGO_WIDTH + xx] = px;
+                        s_tgt[yy * s_tw + xx] = px;
                     }
                 }
             }
@@ -732,8 +767,8 @@ static bool decode_jpeg(const uint8_t *data, int len)
     } else {
         /* largest 1/2^n step that still covers the logo box */
         uint8_t scale = 0;
-        while (scale < 3 && (jd->width >> (scale + 1)) >= LOGO_WIDTH &&
-               (jd->height >> (scale + 1)) >= LOGO_HEIGHT) {
+        while (scale < 3 && (jd->width >> (scale + 1)) >= s_tw &&
+               (jd->height >> (scale + 1)) >= s_th) {
             scale++;
         }
         r.sw = (int)((jd->width + (1u << scale) - 1) >> scale);
@@ -900,6 +935,10 @@ void logo_request_url(const char *url)
     if (!url) {
         return;
     }
+    if (player_source() == SRC_YANDEX) {
+        logo_cover_request(url); /* Music Assistant: StreamURL = the track's cover */
+        return;
+    }
     while (*url == ' ' || *url == '\'' || *url == '"') {
         url++;
     }
@@ -961,10 +1000,141 @@ void logo_set_redraw(void (*fn)(void))
     s_redraw = fn;
 }
 
+/* one cover download; true = something was done (skip the logo this round) */
+static bool cover_step(void)
+{
+    if (!s_cover_need || !wifi_sta_ready()) {
+        return false;
+    }
+    if (s_cover_retry_at && (int32_t)(xTaskGetTickCount() - s_cover_retry_at) < 0) {
+        return false;
+    }
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 14000 ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 4096) {
+        return false;
+    }
+    char url[256];
+    uint32_t gen;
+    portENTER_CRITICAL(&s_req_mux);
+    strlcpy(url, s_cover_url, sizeof(url));
+    gen = s_cover_gen;
+    portEXIT_CRITICAL(&s_req_mux);
+    target_cover();
+    bool ok = fetch_logo(url);
+    target_logo();
+    if (gen != s_cover_gen) {
+        return true; /* a newer cover was asked for meanwhile */
+    }
+    if (ok) {
+        int side = COVER_SIDE > COVER_SIDE_MAX ? COVER_SIDE_MAX : COVER_SIDE;
+        memcpy(s_cpix, s_cwork, (size_t)side * side * sizeof(s_cpix[0]));
+        s_cover_ready = true;
+        s_cover_need = false;
+        strlcpy(s_cover_loaded, url, sizeof(s_cover_loaded));
+        if (s_redraw) {
+            s_redraw();
+        }
+    } else if (s_skip || ++s_cover_fail >= 3) {
+        s_cover_need = false;
+        ESP_LOGW(TAG, "cover: give up");
+    } else {
+        s_cover_retry_at = xTaskGetTickCount() + pdMS_TO_TICKS(3000 * s_cover_fail);
+    }
+    return true;
+}
+
+/* Music Assistant image proxy: ask for a small JPEG. Yandex avatars: 200x200 instead of
+ * 1000x1000 (~200 KB). */
+static void cover_url_small(const char *in, char *out, size_t n)
+{
+    strlcpy(out, in, n);
+    char *pp = strstr(out, "%%");
+    if (pp) {
+        char tail[256];
+        strlcpy(tail, pp + 2, sizeof(tail));
+        *pp = 0;
+        strlcat(out, "200x200", n);
+        strlcat(out, tail, n);
+        return;
+    }
+    if (strstr(out, "avatars.yandex.net/")) {
+        char *slash = strrchr(out, '/');
+        if (slash && strchr(slash, 'x') && slash[1] >= '0' && slash[1] <= '9') {
+            *slash = 0;
+            strlcat(out, "/200x200", n);
+        }
+        return;
+    }
+    char *ip = strstr(out, "/imageproxy");
+    if (ip) {
+        char *q = strchr(ip, '?');
+        if (q) {
+            *q = 0;
+        }
+        strlcat(out, "?size=200&fmt=jpeg", n);
+    }
+}
+
+void logo_cover_request(const char *url)
+{
+    char u[256];
+    if (!url) {
+        return;
+    }
+    while (*url == ' ' || *url == '\'' || *url == '"') {
+        url++;
+    }
+    char raw[256];
+    strlcpy(raw, url, sizeof(raw));
+    size_t n = strlen(raw);
+    while (n && (raw[n - 1] == ' ' || raw[n - 1] == '\'' || raw[n - 1] == '"' || raw[n - 1] == ';')) {
+        raw[--n] = 0;
+    }
+    if (!url_is_http(raw)) {
+        return;
+    }
+    cover_url_small(raw, u, sizeof(u));
+    if ((s_cover_ready && strcmp(s_cover_loaded, u) == 0) || (s_cover_need && strcmp(s_cover_url, u) == 0)) {
+        return;
+    }
+    portENTER_CRITICAL(&s_req_mux);
+    strlcpy(s_cover_url, u, sizeof(s_cover_url));
+    s_cover_gen++;
+    portEXIT_CRITICAL(&s_req_mux);
+    s_cover_fail = 0;
+    s_cover_retry_at = 0;
+    s_cover_need = true;
+}
+
+void logo_cover_clear(void)
+{
+    portENTER_CRITICAL(&s_req_mux);
+    s_cover_gen++;
+    portEXIT_CRITICAL(&s_req_mux);
+    s_cover_need = false;
+    s_cover_ready = false;
+    s_cover_loaded[0] = 0;
+    s_cover_url[0] = 0;
+}
+
+const uint16_t *logo_cover_pixels(void)
+{
+    return s_cover_ready ? s_cpix : NULL;
+}
+
+int logo_cover_side(void)
+{
+    return COVER_SIDE > COVER_SIDE_MAX ? COVER_SIDE_MAX : COVER_SIDE;
+}
+
 static void logo_task(void *arg)
 {
     (void)arg;
     while (1) {
+        if (!s_busy && cover_step()) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
         if (s_need && !s_busy && wifi_sta_ready()) {
             /* Logos used to wait until playback stopped (and for the HTTP lock the stream
              * holds for its whole life), so a playing radio never showed one. Internal RAM
@@ -1001,6 +1171,7 @@ static void logo_task(void *arg)
             /* the lock is free when nothing plays; a running stream keeps it, then go anyway */
             bool locked = player_http_lock_timeout(80);
             s_busy = true;
+            target_logo();
             char url[256];
             uint32_t gen;
             portENTER_CRITICAL(&s_req_mux);
@@ -1061,6 +1232,7 @@ static void logo_task(void *arg)
 esp_err_t logo_start(void)
 {
     player_set_stream_url_cb(logo_request_url);
+    target_logo();
     clear_pix();
     BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
         logo_task, "logo", 12288, NULL, NR_PRIO_UI, NULL, NR_CORE_NET,

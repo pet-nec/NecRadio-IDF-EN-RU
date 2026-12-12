@@ -10,6 +10,15 @@ void player_play_hello(void);
 void player_play_doorbell(void);
 void player_play_url(const char *url);
 void player_play_dlna(const char *url);
+/* DLNA renderer (Music Assistant): play url as SRC_DLNA with title/artist from the
+ * control point. Returns the play generation; the stream is ours while player_gen()
+ * still equals it. Not resumed at boot. */
+uint32_t player_play_renderer(const char *url, const char *title, const char *artist);
+/* Yandex Music track (direct MP3 link) as SRC_YANDEX; ya_track_eof() when it has played */
+uint32_t player_play_yandex(const char *url, const char *title, const char *artist);
+uint32_t player_gen(void);
+/* SD / DLNA pipeline held by player_pause() */
+bool player_is_paused(void);
 void player_play_index(int idx);
 void player_play_sd(int idx);
 void player_stop(void);

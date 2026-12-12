@@ -97,7 +97,7 @@ void settings_load(void)
         s.autoplay = nvs_bool(nvs, "autoplay", false);
         s.autoplay_st = nvs_i(nvs, "autoplaySt", 0);
         s.autoplay_src = nvs_i(nvs, "autoplaySrc", 0);
-        if (s.autoplay_src < SRC_STREAM || s.autoplay_src > SRC_DLNA) {
+        if (s.autoplay_src < SRC_STREAM || s.autoplay_src > SRC_YANDEX) {
             s.autoplay_src = SRC_STREAM;
         }
         nvs_str(nvs, "autoplayUrl", s.autoplay_url, sizeof(s.autoplay_url));
@@ -138,7 +138,7 @@ void settings_load(void)
         s.last_play_ok = nvs_bool(nvs, "lastOk", false);
         s.last_power_on = nvs_bool(nvs, "lastOn", s.last_play_ok);
         s.last_play_src = nvs_i(nvs, "lastSrc", -1);
-        if (s.last_play_src < SRC_STREAM || s.last_play_src > SRC_DLNA) {
+        if (s.last_play_src < SRC_STREAM || s.last_play_src > SRC_YANDEX) {
             s.last_play_src = -1;
         }
         s.last_play_st = nvs_i(nvs, "lastSt", -1);

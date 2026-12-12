@@ -84,6 +84,12 @@ bool __attribute__((weak)) bt_is_on(void) { return false; }
 bool __attribute__((weak)) fm_is_on(void) { return false; }
 void __attribute__((weak)) fm_set_volume(int percent) { (void)percent; }
 void __attribute__((weak)) dlna_handle_eof(void) {}
+/* mqttlink: a station whose URL is "mqtt:<request>" asks Home Assistant to start it */
+void __attribute__((weak)) mqtt_link_request(const char *what) { (void)what; }
+/* yamusic.c: Yandex Music source on / off, end of a track */
+void __attribute__((weak)) ya_power(bool on) { (void)on; }
+void __attribute__((weak)) ya_track_eof(void) {}
+void __attribute__((weak)) ya_stream_failed(int code) { (void)code; }
 static void player_net_announce(int up, int force);
 static void player_net_mark_online(void);
 
@@ -2521,6 +2527,7 @@ static const char *kind_label(int kind)
 }
 
 static void icy_run(const char *url, uint32_t gen, int kind);
+static bool file_wait_played(uint32_t gen);
 
 /* WiFi can stay on the router with no WAN. Pause internet radio, keep FM/SD/USB/BT/DLNA free. */
 static int stream_wait_net(uint32_t gen)
@@ -2805,7 +2812,9 @@ static void icy_apply_meta(const char *meta)
         }
     }
     char art[256];
-    if (icy_copy_field(meta, "StreamUrl=", art, sizeof(art)) && s_stream_url_cb) {
+    /* Music Assistant sends "StreamURL=" (the track cover with ICY metadata "full") */
+    if ((icy_copy_field(meta, "StreamUrl=", art, sizeof(art)) ||
+         icy_copy_field(meta, "StreamURL=", art, sizeof(art))) && s_stream_url_cb) {
         s_stream_url_cb(art);
     }
 }
@@ -2819,6 +2828,11 @@ static void icy_run(const char *url, uint32_t gen, int kind)
 {
     http_lock_take(portMAX_DELAY);
     int net_fail = 0;
+    /* Yandex: a file with a known size. The server drops a connection that sits idle
+     * while the play queue is full, so a cut is resumed with Range, not taken as EOF. */
+    int64_t ya_got = 0;
+    int64_t ya_len = 0;
+    int ya_kind = -1;
     while (!s_abort && gen == s_gen) {
         /* one probe can miss under load: only a 2nd miss in a row means "no internet" */
         if (s_src == SRC_STREAM &&
@@ -2851,7 +2865,7 @@ static void icy_run(const char *url, uint32_t gen, int kind)
             .url = url,
             .timeout_ms = 8000,
             .buffer_size = 16384,
-            .buffer_size_tx = 1024,
+            .buffer_size_tx = 2048, /* signed Yandex links are long */
             .user_agent = ICY_UA,
             .skip_cert_common_name_check = false,
             .crt_bundle_attach = esp_crt_bundle_attach,  /* also for http: a 301/302 to https needs it */
@@ -2871,6 +2885,13 @@ static void icy_run(const char *url, uint32_t gen, int kind)
         esp_http_client_set_header(c, "Icy-MetaData", "1");
         esp_http_client_set_header(c, "Accept", "*/*");
         esp_http_client_set_header(c, "Connection", "close");
+        const bool ya_resume = (s_src == SRC_YANDEX && ya_got > 0 && ya_len > 0);
+        if (ya_resume) {
+            char rg[40];
+            snprintf(rg, sizeof(rg), "bytes=%lld-", (long long)ya_got);
+            esp_http_client_set_header(c, "Range", rg);
+            ESP_LOGI(TAG, "resume at %lld of %lld", (long long)ya_got, (long long)ya_len);
+        }
         int hops = 0;
         int hdr = 0;
         int code = 0;
@@ -2909,15 +2930,42 @@ static void icy_run(const char *url, uint32_t gen, int kind)
             esp_http_client_close(c);
             esp_http_client_cleanup(c);
             net_fail++;
+            /* Yandex links are signed and expire: a 4xx will not heal by retrying
+             * the same URL, the yamusic module fetches a new link instead */
+            if (s_src == SRC_YANDEX && err == ESP_OK && code >= 400 && code < 500 && net_fail >= 2) {
+                http_lock_give();
+                s_playing = 0;
+                s_net_state = "http error";
+                ya_stream_failed(code);
+                return;
+            }
             vTaskDelay(pdMS_TO_TICKS(600));
             continue;
         }
         net_fail = 0;
         s_playing = 1;
         s_net_state = "streaming";
-        if (!s_chime) {
+        if (ya_resume && code != 206) {
+            /* server ignored Range: replaying from byte 0 would repeat the track */
+            ESP_LOGW(TAG, "resume refused (HTTP %d), track ends here", code);
+            esp_http_client_close(c);
+            esp_http_client_cleanup(c);
+            ya_len = 0;
+            q_push_eos(gen, ya_kind >= 0 ? ya_kind : KIND_MP3);
+            http_lock_give();
+            if (file_wait_played(gen)) {
+                s_playing = 0;
+                ya_track_eof();
+            }
+            return;
+        }
+        if (!s_chime && !ya_resume) {
             /* DLNA file: Content-Length gives the track size; radio has none (no bar) */
-            trk_begin(gen, s_src == SRC_DLNA ? esp_http_client_get_content_length(c) : 0);
+            trk_begin(gen, (s_src == SRC_DLNA || s_src == SRC_YANDEX) ? esp_http_client_get_content_length(c) : 0);
+        }
+        if (s_src == SRC_YANDEX && !ya_resume) {
+            ya_len = esp_http_client_get_content_length(c);
+            ya_got = 0;
         }
         player_net_mark_online();
         /* short read timeout: a slow server gives partial chunks quickly instead of
@@ -2938,8 +2986,8 @@ static void icy_run(const char *url, uint32_t gen, int kind)
         int meta_need = 0;
         char meta[400];
         int meta_n = 0;
-        int first = 1;
-        int use_kind = kind;
+        int first = ya_resume ? 0 : 1;
+        int use_kind = ya_resume ? ya_kind : kind;
         if (use_kind < 0) {
             char *ct = NULL;
             if (esp_http_client_get_header(c, "Content-Type", &ct) == ESP_OK && ct) {
@@ -3112,10 +3160,13 @@ static void icy_run(const char *url, uint32_t gen, int kind)
                 first = 0;
             }
             TickType_t push0 = xTaskGetTickCount();
+            int seg_len = r;
             bool pushed = q_push(seg, gen);
             if (!pushed) {
                 break;
             }
+            ya_got += seg_len;
+            ya_kind = use_kind;
             if ((xTaskGetTickCount() - push0) > pdMS_TO_TICKS(1000)) {
                 /* the queue was full (pause / slow decoder): that wait is not a stall */
                 last_data = xTaskGetTickCount();
@@ -3126,14 +3177,31 @@ static void icy_run(const char *url, uint32_t gen, int kind)
                 vTaskDelay(pdMS_TO_TICKS(2));
             }
         }
-        q_push_eos(gen, use_kind);
+        const bool ya_cut = (s_src == SRC_YANDEX && ya_len > 0 && ya_got < ya_len);
+        if (!ya_cut) {
+            q_push_eos(gen, use_kind);
+        }
         esp_http_client_close(c);
         esp_http_client_cleanup(c);
+        if (ya_cut && !s_abort && gen == s_gen) {
+            ESP_LOGW(TAG, "track cut at %lld of %lld, resume", (long long)ya_got, (long long)ya_len);
+            vTaskDelay(pdMS_TO_TICKS(300));
+            continue;
+        }
         if (!s_abort && gen == s_gen) {
             if (s_src == SRC_DLNA) {
                 s_playing = 0;
                 dlna_handle_eof();
                 break;
+            }
+            if (s_src == SRC_YANDEX) {
+                /* the whole file is downloaded: let the queue play out, then the next track */
+                http_lock_give();
+                if (file_wait_played(gen)) {
+                    s_playing = 0;
+                    ya_track_eof();
+                }
+                return;
             }
             s_net_reconnects++;
             if (s_net_state[0] != 's' || s_net_state[1] != 't' || s_net_state[2] != 'a') {
@@ -3500,13 +3568,13 @@ void player_play_url(const char *url)
     }
 }
 
-void player_play_dlna(const char *url)
+static void play_http_src(const char *url, play_source_t src)
 {
     if (!url || !url[0]) {
         return;
     }
     usb_play_stop();
-    player_exclusive_source(SRC_DLNA);
+    player_exclusive_source(src);
     s_abort = 1;
     s_main_paused = 0;
     s_gen++;
@@ -3514,7 +3582,8 @@ void player_play_dlna(const char *url)
     s_title[0] = 0;
     s_artist[0] = 0;
     s_sd = 0;
-    remember_source(SRC_DLNA, url);
+    s_file_played = 0;
+    remember_source(src, url);
     sd_set_playing(-1);
     portENTER_CRITICAL(&s_url_mux);
     strlcpy(s_url, url, sizeof(s_url));
@@ -3525,10 +3594,57 @@ void player_play_dlna(const char *url)
     }
 }
 
+void player_play_dlna(const char *url)
+{
+    play_http_src(url, SRC_DLNA);
+}
+
+uint32_t player_play_yandex(const char *url, const char *title, const char *artist)
+{
+    play_http_src(url, SRC_YANDEX);
+    if (title && title[0]) {
+        strlcpy(s_title, title, sizeof(s_title));
+    }
+    if (artist && artist[0]) {
+        strlcpy(s_artist, artist, sizeof(s_artist));
+    }
+    return s_gen;
+}
+
+uint32_t player_play_renderer(const char *url, const char *title, const char *artist)
+{
+    play_http_src(url, SRC_DLNA);
+    if (title && title[0]) {
+        strlcpy(s_title, title, sizeof(s_title));
+    }
+    if (artist && artist[0]) {
+        strlcpy(s_artist, artist, sizeof(s_artist));
+    }
+    return s_gen;
+}
+
+uint32_t player_gen(void)
+{
+    return s_gen;
+}
+
+bool player_is_paused(void)
+{
+    return s_playing && s_main_paused;
+}
+
 void player_play_index(int idx)
 {
     const char *url = stations_url(idx);
     if (!url || !url[0]) {
+        return;
+    }
+    if (strncmp(url, "mqtt:", 5) == 0) {
+        /* not a stream: Home Assistant starts it (e.g. Music Assistant on this radio) */
+        s_idx = idx;
+        stations_remember(idx);
+        ESP_LOGI(TAG, "station %d %s: request %s", idx, stations_name(idx), url + 5);
+        mqtt_link_request(url + 5);
         return;
     }
     s_idx = idx;
@@ -3583,7 +3699,7 @@ bool player_pause(void)
         return true;
     }
     /* SD card / DLNA: hold the pipeline (s_playing stays 1 inside, see player_is_playing) */
-    if (s_playing && !s_main_paused && !s_chime && (s_src == SRC_SD || s_src == SRC_DLNA)) {
+    if (s_playing && !s_main_paused && !s_chime && (s_src == SRC_SD || s_src == SRC_DLNA || s_src == SRC_YANDEX)) {
         s_main_paused = 1;
         return true;
     }
@@ -3666,6 +3782,10 @@ void player_source_power(play_source_t src, bool on)
             bt_link_stop();
             return;
         }
+        if (src == SRC_YANDEX) {
+            ya_power(false);
+            return;
+        }
         if (s_src == src) {
             player_stop();
         }
@@ -3707,6 +3827,10 @@ void player_source_power(play_source_t src, bool on)
     }
     if (src == SRC_DLNA) {
         dlna_power(true);
+        return;
+    }
+    if (src == SRC_YANDEX) {
+        ya_power(true);
         return;
     }
     if (src == SRC_BT) {
@@ -3839,8 +3963,8 @@ void player_boot_resume(bool autoplay, play_source_t autoplay_src, int autoplay_
         return;
     }
     ESP_LOGI(TAG, "boot %s source=%d", autoplay ? "autoplay" : "resume", (int)src);
-    if (src == SRC_FM || src == SRC_BT) {
-        player_source_power(src, true);
+    if (src == SRC_FM || src == SRC_BT || src == SRC_YANDEX) {
+        player_source_power(src, true);  /* Yandex: asks HA again once MQTT is up */
         return;
     }
     if (src == SRC_DLNA) {
@@ -4402,7 +4526,7 @@ void player_media_text(char *buf, size_t n, int compact)
     if (!s_playing && !usb_play_active()) {
         return;
     }
-    if (s_src != SRC_STREAM && s_src != SRC_SD && s_src != SRC_DLNA) {
+    if (s_src != SRC_STREAM && s_src != SRC_SD && s_src != SRC_DLNA && s_src != SRC_YANDEX) {
         return;
     }
     if (!s_codec[0]) {
@@ -4443,7 +4567,7 @@ void player_track_usb_note(uint32_t consumed, uint32_t frames, uint32_t rate)
 bool player_track_pos(int *pos_ms, int *dur_ms, int *permille)
 {
     int pos = 0, dur = 0, pm = -1;
-    bool ok = s_trk_gen == s_gen && (s_src == SRC_SD || s_src == SRC_DLNA);
+    bool ok = s_trk_gen == s_gen && (s_src == SRC_SD || s_src == SRC_DLNA || s_src == SRC_YANDEX);
     if (ok) {
         int64_t total = s_trk_total;
         int64_t done = s_trk_done;

@@ -7,6 +7,7 @@
 #include "settings.h"
 #include "stations.h"
 #include "nr_lang.h"
+#include "yamusic.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +19,7 @@ static volatile bool s_connected;
 static volatile bool s_discovery;
 static int s_rc = -1;
 static char s_err[64];  /* mqtt_link_start() */
+static char s_pending_req[64]; /* a request made before the broker connection was up */
 
 static void publish(const char *topic, const char *payload, int retain)
 {
@@ -40,7 +42,8 @@ void mqtt_link_publish_state(void)
     char attrs[256];
     snprintf(attrs, sizeof(attrs),
              "{\"station\":\"%s\",\"title\":\"%s\",\"artist\":\"%s\"}",
-             stations_name(player_index()), player_title(), player_artist());
+             player_source() == SRC_YANDEX ? "Yandex Music" : stations_name(player_index()),
+             player_title(), player_artist());
     publish("necradio/attributes", attrs, 1);
 }
 
@@ -96,14 +99,58 @@ bool mqtt_link_publish_discovery(void)
              "\"payload_press\":\"doorbell\",%s}",
              dev);
     publish("homeassistant/button/necradio/doorbell/config", body, 1);
+    /* device triggers of an earlier test build (Yandex via Home Assistant): removed */
+    static const char *const k_old_trig[] = {"wave", "play", "stop", "next", "prev"};
+    for (size_t i = 0; i < sizeof(k_old_trig) / sizeof(k_old_trig[0]); i++) {
+        char topic[80];
+        snprintf(topic, sizeof(topic), "homeassistant/device_automation/necradio/%s/config", k_old_trig[i]);
+        publish(topic, "", 1);
+    }
     mqtt_link_publish_state();
     s_discovery = true;
     return true;
 }
 
+void mqtt_link_request(const char *what)
+{
+    if (!what || !what[0]) {
+        return;
+    }
+    if (!s_connected) {
+        strlcpy(s_pending_req, what, sizeof(s_pending_req));
+        ESP_LOGW(TAG, "request %s: not connected, sent on connect", what);
+        return;
+    }
+    s_pending_req[0] = 0;
+    publish("necradio/request", what, 0);
+    ESP_LOGI(TAG, "request %s", what);
+}
+
+
 static void handle_cmd(const char *payload)
 {
     if (!payload) {
+        return;
+    }
+    ESP_LOGI(TAG, "command %s", payload);
+    if (player_source() == SRC_YANDEX) {
+        /* Yandex Music is the source: the same keys drive the wave */
+        if (strcmp(payload, "play") == 0) {
+            if (!ya_playing()) {
+                ya_pp();
+            }
+        } else if (strcmp(payload, "stop") == 0) {
+            ya_stop();
+        } else if (strcmp(payload, "next") == 0) {
+            ya_next();
+        } else if (strcmp(payload, "prev") == 0) {
+            ya_restart();
+        } else if (strcmp(payload, "doorbell") == 0 || strcmp(payload, "dingdong") == 0 ||
+                   strcmp(payload, "door") == 0) {
+            player_play_doorbell();
+            return;
+        }
+        mqtt_link_publish_state();
         return;
     }
     if (strcmp(payload, "play") == 0) {
@@ -136,6 +183,12 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_mqtt_client_subscribe(s_cli, "homeassistant/status", 0);
         mqtt_link_publish_discovery();
         ESP_LOGI(TAG, "connected");
+        if (s_pending_req[0]) {
+            char req[sizeof(s_pending_req)];
+            strlcpy(req, s_pending_req, sizeof(req));
+            mqtt_link_request(req);
+        }
+
     } else if (id == MQTT_EVENT_DISCONNECTED) {
         s_connected = false;
         s_discovery = false;

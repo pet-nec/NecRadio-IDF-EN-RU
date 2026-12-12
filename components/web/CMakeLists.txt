@@ -24,6 +24,7 @@ idf_component_register(
         btlink
         fm
         dlna
+        yamusic
         app_update
         esp_app_format
         esp_timer

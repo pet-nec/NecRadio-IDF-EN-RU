@@ -185,7 +185,8 @@ static void load_from_text(const char *text, size_t len)
             strlcpy(name, s, sizeof(name));
             field = 1;
         } else if (field == 1) {
-            if (!http_url(s)) {
+            /* "mqtt:<request>": a station Home Assistant starts (player_play_index) */
+            if (!http_url(s) && strncmp(s, "mqtt:", 5) != 0) {
                 strlcpy(name, s, sizeof(name));
                 field = 1;
                 if (i >= len) {

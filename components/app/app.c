@@ -32,6 +32,7 @@
 #include "wifi_sta.h"
 #include "weather.h"
 #include "mqttlink.h"
+#include "yamusic.h"
 
 static const char *TAG = "NecRadio";
 
@@ -157,6 +158,9 @@ void app_boot(void)
         ESP_LOGW(TAG, "DLNA init failed");
     }
     dlna_set_redraw(ui_redraw);
+    if (ya_start() != ESP_OK) {
+        ESP_LOGW(TAG, "Yandex Music init failed");
+    }
     encoder_start();
     ui_set_screensaver(settings_get()->screensaver);
     ui_start();
