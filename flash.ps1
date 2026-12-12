@@ -63,7 +63,7 @@ $Displays = @(
 $PinDefs = @(
     @{ Key = 'TFT_DC';       Title = 'Экран DC';       Def = 9;  Grp = '' },
     @{ Key = 'TFT_CS';       Title = 'Экран CS';       Def = 10; Grp = '' },
-    @{ Key = 'TFT_RST';      Title = 'Экран RST';      Def = 8;  Grp = '' },
+    @{ Key = 'TFT_RST';      Title = 'Экран RST';      Def = 8;  Grp = ''; None = 'RST-EN' },
     @{ Key = 'TFT_MOSI';     Title = 'Экран MOSI';     Def = 11; Grp = '' },
     @{ Key = 'TFT_SCK';      Title = 'Экран SCK';      Def = 12; Grp = '' },
     @{ Key = 'TFT_MISO';     Title = 'Экран MISO';     Def = 13; Grp = '' },
@@ -201,6 +201,7 @@ function Test-DevkitPins($pins, $groups) {
     foreach ($d in $PinDefs) {
         if ($d.Grp -ne '' -and -not $groups[$d.Grp]) { continue }
         $g = [int]$pins[$d.Key]
+        if ($d.None -and $g -eq -1) { continue }  # wired to the board EN pin, no GPIO
         $ttl = Get-PinTitle $d
         if ($g -lt 0 -or $g -gt 48) { return ((T '{0}: GPIO{1} вне диапазона 0..48' '{0}: GPIO{1} is outside 0..48') -f $ttl, $g) }
         if ($PinReserved.ContainsKey($g)) { return ((T '{0}: GPIO{1} занят ({2})' '{0}: GPIO{1} is taken ({2})') -f $ttl, $g, (Get-PinReserved $g)) }
@@ -856,6 +857,17 @@ $tipSd.SetToolTip($cbSd, 'Выкл. — карты нет, её пины сво�
 $tipSd.SetToolTip($cbSdBus, 'Выкл. — карта на шине экрана (SCK/MOSI/MISO общие, свой только CS). Вкл. — отдельные SCK/MOSI/MISO (SPI3).')
 $script:pinNud = @{}
 $script:pinLbl = @{}
+# pin controls are NumericUpDown, or a ComboBox (index 0 = -1) for pins with a "None" choice
+function Get-PinValue([string]$key) {
+    $c = $script:pinNud[$key]
+    if ($c -is [System.Windows.Forms.ComboBox]) { return [int]$c.SelectedIndex - 1 }
+    return [int]$c.Value
+}
+function Set-PinValue([string]$key, [int]$v) {
+    $c = $script:pinNud[$key]
+    if ($c -is [System.Windows.Forms.ComboBox]) { $c.SelectedIndex = [Math]::Max(0, [Math]::Min(49, $v + 1)) }
+    else { $c.Value = [decimal]$v }
+}
 $pinRows = [Math]::Ceiling($PinDefs.Count / 2)
 $i = 0
 foreach ($d in $PinDefs) {
@@ -868,10 +880,19 @@ foreach ($d in $PinDefs) {
     $l.Size = New-Object System.Drawing.Size 140, 22
     $pinPanel.Controls.Add($l)
     $script:pinLbl[$d.Key] = $l
-    $n = New-Object System.Windows.Forms.NumericUpDown
-    $n.Minimum = 0
-    $n.Maximum = 48
-    $n.Value = [decimal]$script:fs.Pins[$d.Key]
+    if ($d.None) {
+        # list: first the "no GPIO" choice (-1, e.g. display RST on the board EN pin), then GPIO 0..48
+        $n = New-Object System.Windows.Forms.ComboBox
+        $n.DropDownStyle = 'DropDownList'
+        [void]$n.Items.Add($d.None)
+        foreach ($g in 0..48) { [void]$n.Items.Add([string]$g) }
+        $n.SelectedIndex = [Math]::Max(0, [Math]::Min(49, [int]$script:fs.Pins[$d.Key] + 1))
+    } else {
+        $n = New-Object System.Windows.Forms.NumericUpDown
+        $n.Minimum = 0
+        $n.Maximum = 48
+        $n.Value = [decimal]$script:fs.Pins[$d.Key]
+    }
     $n.Location = New-Object System.Drawing.Point ($px + 144), $py0
     $n.Size = New-Object System.Drawing.Size 70, 24
     $pinPanel.Controls.Add($n)
@@ -883,7 +904,7 @@ $pinReset = New-Object System.Windows.Forms.Button
 $pinReset.Text = 'По умолчанию'
 $pinReset.Location = New-Object System.Drawing.Point 0, ($py0 + 6)
 $pinReset.Size = New-Object System.Drawing.Size 450, 30
-$pinReset.Add_Click({ foreach ($d in $PinDefs) { $script:pinNud[$d.Key].Value = [decimal]$d.Def } })
+$pinReset.Add_Click({ foreach ($d in $PinDefs) { Set-PinValue $d.Key $d.Def } })
 $pinPanel.Controls.Add($pinReset)
 $cbFmI2s = New-Object System.Windows.Forms.CheckBox
 $cbFmI2s.Text = 'FM-звук в ЦАП по I2S (RDA5807FP)'
@@ -1116,7 +1137,7 @@ function Close-WithJob([string]$job) {
         if ($ask -ne 'Yes') { return }
     }
     $pins = @{}
-    foreach ($d in $PinDefs) { $pins[$d.Key] = [int]$script:pinNud[$d.Key].Value }
+    foreach ($d in $PinDefs) { $pins[$d.Key] = Get-PinValue $d.Key }
     if ($board -eq 'DevKit' -and -not $isOta) {
         $bad = Test-DevkitPins $pins (Get-PinGroups)
         if ($bad) {

@@ -45,7 +45,9 @@ export const ACTIONS = [
 export const PIN_DEFS = [
     { key: 'TFT_DC', blob: 'tft_dc', grp: '', def: 9, ru: 'Экран DC', en: 'Display DC' },
     { key: 'TFT_CS', blob: 'tft_cs', grp: '', def: 10, ru: 'Экран CS', en: 'Display CS' },
-    { key: 'TFT_RST', blob: 'tft_rst', grp: '', def: 8, ru: 'Экран RST', en: 'Display RST' },
+    /* none: RST of the panel wired to the board EN pin, no GPIO (-1); the firmware
+     * then resets the panel with the software reset command */
+    { key: 'TFT_RST', blob: 'tft_rst', grp: '', def: 8, ru: 'Экран RST', en: 'Display RST', none: 'RST-EN' },
     { key: 'TFT_MOSI', blob: 'tft_mosi', grp: '', def: 11, ru: 'Экран MOSI', en: 'Display MOSI' },
     { key: 'TFT_SCK', blob: 'tft_sck', grp: '', def: 12, ru: 'Экран SCK', en: 'Display SCK' },
     { key: 'TFT_MISO', blob: 'tft_miso', grp: '', def: 13, ru: 'Экран MISO', en: 'Display MISO' },
@@ -126,6 +128,9 @@ export function validatePins(ch) {
             continue;
         }
         const g = Number(ch.pins[d.key]);
+        if (d.none && g === -1) {
+            continue;
+        }
         if (!Number.isInteger(g) || g < 0 || g > 48) {
             return { code: 'range', key: d.key, gpio: g };
         }

@@ -298,12 +298,28 @@ function buildPins() {
             lab.dataset.pin = d.key;
             const span = document.createElement('span');
             span.textContent = d[lang];
-            const input = document.createElement('input');
-            input.type = 'number';
+            let input;
+            if (d.none) {
+                /* a list: first the "no GPIO" choice (-1), then GPIO 0..48 */
+                input = document.createElement('select');
+                const none = document.createElement('option');
+                none.value = '-1';
+                none.textContent = d.none;
+                input.append(none);
+                for (let g = 0; g <= 48; g++) {
+                    const o = document.createElement('option');
+                    o.value = String(g);
+                    o.textContent = String(g);
+                    input.append(o);
+                }
+            } else {
+                input = document.createElement('input');
+                input.type = 'number';
+                input.min = '0';
+                input.max = '48';
+                input.step = '1';
+            }
             input.id = `pin-${d.key}`;
-            input.min = '0';
-            input.max = '48';
-            input.step = '1';
             input.value = String(d.def);
             lab.append(span, input);
             box.append(lab);
