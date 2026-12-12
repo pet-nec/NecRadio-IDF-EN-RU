@@ -7,7 +7,7 @@
 #define NR_LANG_EN 0
 /* 1 = universal web-update image: pins, display, parts and language come from the NVS
  * copy saved by the last full flash, the values here are only a fallback (kit_cfg.h) */
-#define KIT_UNIVERSAL 1
+#define KIT_UNIVERSAL 0
 /* 1 = invert colours of the SPI panel (flasher checkbox) */
 #define KIT_INVERT 0
 /* picture and touch rotation are set from the web, not the flasher */
