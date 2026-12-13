@@ -2,8 +2,8 @@
 
 /* Board and panel are chosen in flash.ps1. */
 
-#define NEC_BOARD_JC3248
-/* #define NEC_BOARD_S3DEVKIT */
+/* #define NEC_BOARD_JC3248 */
+#define NEC_BOARD_S3DEVKIT
 /* #define NEC_BOARD_CUSTOM */
 
 #define BT_ENABLED
@@ -12,9 +12,8 @@
 #define SHOW_BUTTONS
 
 /* DevKit: exactly one display. JC3248: leave this block commented. */
-/* JC3248: panel is on the board. Do not pick a DISP_ line. */
-/*
 #define DISP_ILI9341
+/*
 #define DISP_ILI9342
 #define DISP_ST7789_240x320
 #define DISP_ST7789_240x240

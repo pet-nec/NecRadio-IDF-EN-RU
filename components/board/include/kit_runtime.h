@@ -148,4 +148,8 @@
 #endif
 #endif
 
+/* SD card slot (SD_CS >= 0) or USB flash-drive host: the SD-USB tab exists.
+ * KIT_FM / KIT_BT / KIT_SD_USB decide which tabs the display and the web show. */
+#define KIT_SD_USB ((SD_CS) >= 0 || USB_HOST_ENABLED)
+
 #endif /* !KIT_CFG_IMPL */

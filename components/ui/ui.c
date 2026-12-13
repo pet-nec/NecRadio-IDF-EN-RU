@@ -58,7 +58,7 @@ typedef enum {
     UI_MENU
 } ui_mode_t;
 
-static const ui_mode_t k_tabs[] = {
+static const ui_mode_t k_all_tabs[] = {
     UI_MAIN, UI_LIST, UI_SD, UI_DLNA, UI_FM, UI_BT, UI_YA, UI_CLOCK, UI_WEATHER, UI_SEARCH
 };
 /* both languages: TR() is a run-time choice, not usable in a static table */
@@ -68,8 +68,63 @@ static const char *k_tab_lab_ru[] = {
 static const char *k_tab_lab_en[] = {
     "PLAYER", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "YANDEX", "CLOCK", "WX", "FIND"
 };
-#define k_tab_lab (g_kit.lang_en ? k_tab_lab_en : k_tab_lab_ru)
-enum { TAB_N = sizeof(k_tabs) / sizeof(k_tabs[0]) };
+enum { TAB_ALL_N = sizeof(k_all_tabs) / sizeof(k_all_tabs[0]) };
+
+/* Tabs of modules not chosen in the flasher (FM, BT, SD-USB) are left out: the list is
+ * built once from g_kit, so a universal update image follows the kit stored in NVS. */
+static ui_mode_t s_tabs[TAB_ALL_N];
+static const char *s_tab_lab[TAB_ALL_N];
+static int s_tab_cnt;
+
+static int mode_avail(ui_mode_t m)
+{
+    switch (m) {
+    case UI_FM: return KIT_FM;
+    case UI_BT: return KIT_BT;
+    case UI_SD: return KIT_SD_USB;
+    default: return 1;
+    }
+}
+
+static int tab_count(void)
+{
+    if (s_tab_cnt == 0) {
+        const char **lab = g_kit.lang_en ? k_tab_lab_en : k_tab_lab_ru;
+        for (int i = 0; i < TAB_ALL_N; i++) {
+            if (mode_avail(k_all_tabs[i])) {
+                s_tabs[s_tab_cnt] = k_all_tabs[i];
+                s_tab_lab[s_tab_cnt] = lab[i];
+                s_tab_cnt++;
+            }
+        }
+    }
+    return s_tab_cnt;
+}
+#define TAB_N tab_count()
+#define k_tabs s_tabs
+#define k_tab_lab s_tab_lab
+
+/* offline (setup AP) picker tiles: 0 FM, 1 BT, 2 SD-USB, 3 Settings */
+static int pick_avail(int i)
+{
+    switch (i) {
+    case 0: return KIT_FM;
+    case 1: return KIT_BT;
+    case 2: return KIT_SD_USB;
+    default: return 1;
+    }
+}
+
+static int pick_step(int i, int dir)
+{
+    for (int k = 0; k < 4; k++) {
+        i = (i + (dir > 0 ? 1 : 3)) % 4;
+        if (pick_avail(i)) {
+            break;
+        }
+    }
+    return i;
+}
 
 static ui_mode_t s_mode = UI_MAIN;
 static ui_mode_t s_before_menu = UI_MAIN;
@@ -288,6 +343,9 @@ static void sync_sd(void)
 
 static void enter_mode(ui_mode_t m)
 {
+    if (!mode_avail(m)) {
+        m = UI_MAIN;  /* module not in this kit (IR "tab:fm", web, ...) */
+    }
     s_mode = m;
     s_enc_aux = 0;
     s_clock_edit = 0;
@@ -348,6 +406,9 @@ static void setup_open_pick(void)
     }
     if (i > 2) {
         i = 2;
+    }
+    if (!pick_avail(i)) {
+        return;  /* tile hidden: module not in this kit */
     }
     enter_mode(k_pick[i]);
     s_ap_mode = 0;
@@ -1159,6 +1220,7 @@ static void draw_setup_ap(void)
         .browse = 0,
         .volume = player_volume(),
         .pick = s_setup_pick,
+        .hide = (pick_avail(0) ? 0 : 1) | (pick_avail(1) ? 0 : 2) | (pick_avail(2) ? 0 : 4),
         .freq = "",
         .rds = "",
         .ap_status = wifi_setup_status(),
@@ -2627,13 +2689,7 @@ void ui_on_swipe(int dir)
         return;
     }
     if (setup_picker()) {
-        s_setup_pick += dir > 0 ? 1 : -1;
-        if (s_setup_pick < 0) {
-            s_setup_pick = 3;
-        }
-        if (s_setup_pick > 3) {
-            s_setup_pick = 0;
-        }
+        s_setup_pick = pick_step(s_setup_pick, dir);
         ui_redraw();
         return;
     }
@@ -3020,7 +3076,10 @@ static void handle_enc_turn(int step)
             ap_btn_turn(s_ap_i, step);
         } else if (s_ap_mode == 1) {
             int n = ap_btn_n();
-            if (n > 0) {
+            if (n > 0 && setup_picker()) {
+                s_ap_i = pick_step(s_ap_i, step);  /* skips tiles of absent modules */
+                s_setup_pick = s_ap_i;
+            } else if (n > 0) {
                 s_ap_i += step > 0 ? 1 : -1;
                 if (s_ap_i < 0) {
                     s_ap_i = n - 1;
@@ -3965,7 +4024,7 @@ static void ui_task(void *arg)
 void ui_start_setup_ap(void)
 {
     s_setup_ap = 1;
-    s_setup_pick = 0;
+    s_setup_pick = pick_step(3, 1);  /* first tile present in this kit */
     s_ap_mode = 0;
     s_ap_i = 0;
     s_saver_enabled = 0;

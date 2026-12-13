@@ -799,6 +799,19 @@ static int draw_degree(int x, int baseline, uint16_t col, int scale)
     return (r + scale) * 2 + scale;
 }
 
+/* width draw_degree() would advance, without drawing */
+static int degree_width(int scale)
+{
+    if (scale < 1) {
+        scale = 1;
+    }
+    int r = 16 * scale / 6;
+    if (r < 2) {
+        r = 2;
+    }
+    return (r + scale) * 2 + scale;
+}
+
 static void weather_icon(int cx, int cy, int code, int scale)
 {
     int r = 8 * scale;
@@ -2072,32 +2085,41 @@ void display_draw_main(const display_main_info_t *info)
     char wt[16];
     snprintf(wt, sizeof(wt), info->weather_fetched ? "%d" : "--",
              (int)(info->weather_temp + (info->weather_temp >= 0 ? 0.5f : -0.5f)));
-    uint16_t wcol = info->weather_fetched ? COL_ACCENT : COL_MUTED;
+    /* temperature in the bitrate colour (blue), grey while there is no data yet */
+    uint16_t wcol = info->weather_fetched ? COL_MEDIA_RATE : COL_MUTED;
     int wsc = (TFT_H < 280) ? 1 : 2;
     int wr = 8 * wsc;
     int wicon_x = 8 + wr;
     int wicon_y = TRACK_WX_Y + TRACK_H + wr + 6;
-    int wtx = wicon_x + wr + 8;
     if (TFT_W == 480 && TFT_H == 320) {
         /* JC3248: the cloud reaches 2 radii left/right of its centre; at x = 8 + r its left
          * part was off screen. Left edge now at x 8 (same margin as the track line), the
          * ~50 px tall icon centred in the gap between the track line (y 94) and the clock
-         * digits (~y 152), degrees 8 px after the cloud's right edge. */
+         * digits (~y 152). */
         wicon_x = 2 * wr + 8;
         wicon_y += 14;
-        wtx = wicon_x + 2 * wr + 8;
     }
     weather_icon(wicon_x, wicon_y, info->weather_fetched ? info->weather_code : 3, wsc);
-    int wty = wicon_y + 4;
-    display_draw_utf8_ex(wtx, wty, wcol, wt, wsc);
+    /* temperature centred under the cloud, below the lowest part of any icon: rain drops
+     * (and lightning) reach cy + r + 12, so the text starts 3 px under that for every code */
     int wtw = display_utf8_width_ex(wt, wsc);
-    int wdw = draw_degree(wtx + wtw, wty, wcol, wsc);
+    int wdw = degree_width(wsc);
+    int wcw = display_utf8_width_ex("C", wsc);
+    int wall = wtw + wdw + wcw;
+    int wtx = wicon_x - wall / 2;
+    if (wtx < 4) {
+        wtx = 4;
+    }
+    int wtop = wicon_y + wr + 12 + 3;
+    int wty = wtop + 12 * wsc;  /* baseline: font ascent 12 px per scale step */
+    display_draw_utf8_ex(wtx, wty, wcol, wt, wsc);
+    draw_degree(wtx + wtw, wty, wcol, wsc);
     display_draw_utf8_ex(wtx + wtw + wdw, wty, wcol, "C", wsc);
     /* remember where the weather is: a tap there opens the Weather tab */
     s_wx_hit[0] = wicon_x - 2 * wr;
     s_wx_hit[1] = wicon_y - 2 * wr;
-    s_wx_hit[2] = wtx + wtw + wdw + display_utf8_width_ex("C", wsc);
-    s_wx_hit[3] = wicon_y + wr + 4;
+    s_wx_hit[2] = wicon_x + 2 * wr > wtx + wall ? wicon_x + 2 * wr : wtx + wall;
+    s_wx_hit[3] = wty + 4 * wsc;
 
     display_draw_button(VOL_MINUS_X, VOL_Y, VOL_BTN_W, VOL_BTN_H, "-", 0, 2);
     display_draw_button(VOL_PLUS_X, VOL_Y, VOL_BTN_W, VOL_BTN_H, "+", 0, 2);
@@ -2374,7 +2396,6 @@ void display_draw_bt(const display_bt_info_t *info)
     for (int i = 0; i < n; i++) {
         display_draw_button(startX + i * (btnW + gap), UY(232), btnW, UY(28), lab[i], ap_btn(1 + i), 1);
     }
-    display_draw_utf8(UX(10), UY(264), COL_MUTED, TR("AVRCP  Сопряжение: NecRadio", "AVRCP  Pair: NecRadio"));
     if (s_ap_layout && s_ap_car_on && s_ap_car_sel == 6) {
         display_set_nav_focus(1);
     }
@@ -2682,11 +2703,9 @@ void display_draw_fm(const display_fm_info_t *info)
         display_draw_button(startX + 3 * (btnW + gap), btnY2, btnW, btnH, TR("ИЗБ+", "FAV+"), ap_btn(8), 1);
     }
 
-    const char *hint = TR("Ручка=кнопки  удерж.=частота", "Knob=buttons  hold=freq");
     if (info->fav_name && info->fav_name[0]) {
-        hint = info->fav_name;
+        display_draw_utf8(UX(10), UY(264), COL_MUTED, info->fav_name);
     }
-    display_draw_utf8(UX(10), UY(264), COL_MUTED, hint);
     if (s_ap_layout && s_ap_car_on && s_ap_car_sel == 9) {
         display_set_nav_focus(1);
     }
@@ -2760,7 +2779,6 @@ void display_draw_dlna(const display_dlna_info_t *info)
             display_draw_utf8_ex(TFT_W - UX(42), UY(250), COL_ACCENT, ">>", 2);
         }
     }
-    display_draw_utf8(UX(10), UY(295), COL_MUTED, info->on_servers ? TR("Нажмите = открыть сервер", "Tap=open server") : TR("Нажмите = открыть/играть", "Tap=open/play"));
     draw_nav_buttons(0);
     display_flush();
     if (s_mu) {
@@ -3549,7 +3567,13 @@ void display_draw_setup_ap(const display_setup_ap_info_t *info)
         th = 40;
     }
     int gap = 4;
-    int tw = (s_w - 12 - 3 * gap) / 4;
+    int shown = 0;  /* tiles of modules not in the kit are left out (info->hide) */
+    for (int i = 0; i < 4; i++) {
+        if (i == 3 || !(info->hide & (1 << i))) {
+            shown++;
+        }
+    }
+    int tw = (s_w - 12 - (shown - 1) * gap) / shown;
     if (tw < 40) {
         tw = 40;
     }
@@ -3566,8 +3590,14 @@ void display_draw_setup_ap(const display_setup_ap_info_t *info)
         }
     }
     int sc = 1;
+    int slot = 0;
     for (int i = 0; i < 4; i++) {
-        int x = 6 + i * (tw + gap);
+        if (i < 3 && (info->hide & (1 << i))) {
+            memset(s_setup_tile[i], 0, sizeof(s_setup_tile[i]));  /* no hit area */
+            continue;
+        }
+        int x = 6 + slot * (tw + gap);
+        slot++;
         int on = (i == pick);
         s_setup_tile[i][0] = x;
         s_setup_tile[i][1] = top;

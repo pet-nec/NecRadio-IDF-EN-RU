@@ -148,6 +148,7 @@ typedef struct {
     int browse;
     int volume;
     int pick;  /* 0 FM, 1 BT, 2 SD-USB */
+    int hide;  /* bit 0 FM, bit 1 BT, bit 2 SD-USB: tile not drawn (module not in the kit) */
     const char *freq;
     const char *rds;
     const char *ap_status;  /* "AP ok ..." or why the setup AP did not start */

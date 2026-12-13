@@ -595,8 +595,8 @@ static esp_err_t handle_status(httpd_req_t *req)
     snprintf(j, 4096,
              "{\"station\":\"%s\",\"playing\":%s,\"vol\":%d,\"buf\":%d,"
              "\"pos\":%d,\"dur\":%d,\"prog\":%d,\"ip\":\"%s\",\"title\":\"%s\","
-             "\"artist\":\"%s\",\"codec\":\"%s\",\"media\":\"%s\",\"source\":\"%s\",\"fmEnabled\":true,"
-             "\"btEnabled\":true,\"btPresent\":%s,\"btOn\":%s,\"btConnected\":%s,\"btPlaying\":%s,"
+             "\"artist\":\"%s\",\"codec\":\"%s\",\"media\":\"%s\",\"source\":\"%s\",\"fmEnabled\":%s,"
+             "\"btEnabled\":%s,\"btPresent\":%s,\"btOn\":%s,\"btConnected\":%s,\"btPlaying\":%s,"
              "\"btPhone\":\"%s\",\"btTitle\":\"%s\",\"btArtist\":\"%s\",\"btStatus\":\"%s\","
              "\"fmPresent\":%s,\"fmOn\":%s,\"fmFreq\":\"%s\","
              "\"fmRds\":\"%s\",\"fmRssi\":%d,\"fmStereo\":%s,\"ssid\":\"%s\",\"rssi\":%d,"
@@ -612,6 +612,7 @@ static esp_err_t handle_status(httpd_req_t *req)
              player_source() == SRC_SD ? "sd" : (player_source() == SRC_DLNA ? "dlna" :
              player_source() == SRC_YANDEX ? "yandex" :
              (player_source() == SRC_FM ? "fm" : (player_source() == SRC_BT ? "bt" : "stream"))),
+             KIT_FM ? "true" : "false", KIT_BT ? "true" : "false",
              bt_present() ? "true" : "false", bt_is_on() ? "true" : "false",
              bt_connected() ? "true" : "false", bt_playing() ? "true" : "false",
              phone_esc, title_esc, artist_esc, btst_esc,
@@ -628,6 +629,20 @@ static esp_err_t handle_status(httpd_req_t *req)
     esp_err_t e = send_text(req, "application/json; charset=utf-8", j);
     free(j);
     return e;
+}
+
+/* /api/features: modules chosen in the flasher (g_kit, so a universal update image reports
+ * the kit stored in NVS). The page hides tabs and settings of modules that are false. */
+static esp_err_t handle_features(httpd_req_t *req)
+{
+    char j[160];
+    snprintf(j, sizeof(j),
+             "{\"fm\":%s,\"bt\":%s,\"sd\":%s,\"usb\":%s,\"ir\":%s,\"touch\":%s,\"enc\":%s}",
+             KIT_FM ? "true" : "false", KIT_BT ? "true" : "false",
+             KIT_SD_USB ? "true" : "false", USB_HOST_ENABLED ? "true" : "false",
+             KIT_IR ? "true" : "false", KIT_TOUCH ? "true" : "false",
+             KIT_ENCODER ? "true" : "false");
+    return send_text(req, "application/json", j);
 }
 
 /* /api/heap: who uses internal RAM. Task stacks in internal RAM ("int":1) are the usual
@@ -2822,6 +2837,7 @@ static const httpd_uri_t k_uris[] = {
     {.uri = "/status", .method = HTTP_GET, .handler = handle_status},
     {.uri = "/wake", .method = HTTP_GET, .handler = handle_wake},
     {.uri = "/api/heap", .method = HTTP_GET, .handler = handle_heap},
+    {.uri = "/api/features", .method = HTTP_GET, .handler = handle_features},
     {.uri = "/play", .method = HTTP_GET, .handler = handle_play},
     {.uri = "/stop", .method = HTTP_GET, .handler = handle_stop},
     {.uri = "/srcpower", .method = HTTP_GET, .handler = handle_srcpower},

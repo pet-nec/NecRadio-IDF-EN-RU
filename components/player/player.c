@@ -3791,6 +3791,12 @@ void player_source_power(play_source_t src, bool on)
         }
         return;
     }
+    /* module not chosen in the flasher (old IR binding, autoplay or alarm setting):
+     * keep playing what plays now instead of switching to silence */
+    if ((src == SRC_FM && !KIT_FM) || (src == SRC_BT && !KIT_BT) ||
+        (src == SRC_SD && !KIT_SD_USB)) {
+        return;
+    }
     if (src == SRC_STREAM) {
         int idx = s_idx;
         if (idx < 0 || idx >= stations_count() || !stations_is_stream(idx)) {
