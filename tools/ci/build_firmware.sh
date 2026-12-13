@@ -12,9 +12,9 @@
 # Voice clips are chosen by NR_LANG_EN at build time (both languages do not fit
 # the 3 MB app slot). Screen text and the web page still follow NVS.
 #
-# Kit options of the JC3248 images are the committed headers (board_select.h,
-# kit_config.h): Russian, FM, BT, USB host, IR on GPIO44. DAC and encoder are not
-# in flash_settings.json; they stay as kit_config.h left them. KIT_UNIVERSAL reads
+# Kit options of the JC3248 images come from tools/ci/write_jc_headers.py, not from
+# the committed headers (flash.ps1 leaves the last flashed kit there, a DevKit broke
+# v2.8): Russian, FM, BT, USB host, IR on GPIO44, DAC, encoder, no console. KIT_UNIVERSAL reads
 # pins, panel, options and language from NVS, so one NecRadio-update.bin stays the
 # file radios download from .../releases/latest/download/NecRadio-update.bin.
 #
@@ -108,21 +108,33 @@ else
 fi
 
 kit="components/board/include/kit_config.h"
-if ! grep -Eq '#define KIT_UNIVERSAL 0\r?$' "$kit"; then
-    echo "kit_config.h must contain '#define KIT_UNIVERSAL 0' before this script runs." >&2
-    exit 1
-fi
-kit_backup="$(mktemp)"
 board="components/board/include/board_select.h"
+sdk_defaults="sdkconfig.defaults"
+kit_backup="$(mktemp)"
 board_backup="$(mktemp)"
+sdk_backup="$(mktemp)"
 cp "$kit" "$kit_backup"
 cp "$board" "$board_backup"
+cp "$sdk_defaults" "$sdk_backup"
 cleanup() {
     cp "$kit_backup" "$kit"
     cp "$board_backup" "$board"
-    rm -f "$kit_backup" "$board_backup" "$fw_header"
+    cp "$sdk_backup" "$sdk_defaults"
+    rm -f "$kit_backup" "$board_backup" "$sdk_backup" "$fw_header"
 }
 trap cleanup EXIT
+
+# The committed headers are whatever kit flash.ps1 wrote last (a DevKit in v2.8).
+# Release images are always the JC3248 kit: write it here instead of trusting them.
+python3 tools/ci/write_jc_headers.py
+if ! grep -Eq '#define KIT_UNIVERSAL 0\r?$' "$kit"; then
+    echo "kit_config.h must contain '#define KIT_UNIVERSAL 0' for the full image." >&2
+    exit 1
+fi
+if ! grep -Eq '^#define NEC_BOARD_JC3248\r?$' "$board"; then
+    echo "board_select.h was not switched to the JC3248" >&2
+    exit 1
+fi
 
 mkdir -p dist
 

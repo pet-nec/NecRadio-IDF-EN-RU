@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Point the headers at the ESP32-S3 DevKit for one universal CI build.
 
-The committed board_select.h / kit_config.h stay the JC3248 kit. build_firmware.sh
-copies them aside, runs this, builds, then copies the originals back.
+build_firmware.sh copies the committed board_select.h / kit_config.h aside, writes
+the JC3248 kit (write_jc_headers.py), later runs this, builds, then copies the
+originals back.
 The DevKit image uses ILI9341 only as the fallback panel when NVS has no kit.
 Pins and the real panel are written by the browser into NVS.
 """
