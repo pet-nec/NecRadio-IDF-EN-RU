@@ -2110,7 +2110,7 @@ void display_draw_main(const display_main_info_t *info)
     if (wtx < 4) {
         wtx = 4;
     }
-    int wtop = wicon_y + wr + 12 + 3;
+    int wtop = wicon_y + wr + 12 + 3 + 5;  /* +5: a little more air under the cloud */
     int wty = wtop + 12 * wsc;  /* baseline: font ascent 12 px per scale step */
     display_draw_utf8_ex(wtx, wty, wcol, wt, wsc);
     draw_degree(wtx + wtw, wty, wcol, wsc);

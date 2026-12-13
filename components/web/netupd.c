@@ -282,6 +282,39 @@ static const esp_app_desc_t *image_desc(const uint8_t *head, int n)
     return d->magic_word == ESP_APP_DESC_MAGIC_WORD ? d : NULL;
 }
 
+/* Compare "2.8.2" style versions (an optional leading 'v', missing parts = 0).
+ * Returns -1 / 0 / 1, or 2 when either string does not start with a number. */
+static int ver_cmp(const char *a, const char *b)
+{
+    if (*a == 'v' || *a == 'V') {
+        a++;
+    }
+    if (*b == 'v' || *b == 'V') {
+        b++;
+    }
+    if (*a < '0' || *a > '9' || *b < '0' || *b > '9') {
+        return 2;
+    }
+    for (int i = 0; i < 4; i++) {
+        char *ea;
+        char *eb;
+        long x = strtol(a, &ea, 10);
+        long y = strtol(b, &eb, 10);
+        if (x != y) {
+            return x < y ? -1 : 1;
+        }
+        a = (*ea == '.') ? ea + 1 : ea;
+        b = (*eb == '.') ? eb + 1 : eb;
+        if (*a < '0' || *a > '9') {
+            a = "0";
+        }
+        if (*b < '0' || *b > '9') {
+            b = "0";
+        }
+    }
+    return 0;
+}
+
 static void do_check(void)
 {
     s_last_check_us = esp_timer_get_time();
@@ -324,6 +357,16 @@ static void do_check(void)
     s_err[0] = 0;
     int was = s_avail;
     s_avail = memcmp(d->app_elf_sha256, run->app_elf_sha256, sizeof(run->app_elf_sha256)) != 0;
+    /* a different build is offered only if its version is newer: a radio flashed by hand
+     * with v2.8 must not keep offering the v2.7 release. Unparsable versions: SHA only. */
+    if (s_avail) {
+        char rv[33];
+        snprintf(rv, sizeof(rv), "%.32s", d->version);
+        int vc = ver_cmp(rv, run->version);
+        if (vc != 2 && vc <= 0) {
+            s_avail = 0;
+        }
+    }
     if (s_avail && !was) {
         ESP_LOGI(TAG, "update available: v%s %s %s", s_ver, s_date, s_time);
     }
