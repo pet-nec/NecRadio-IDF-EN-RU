@@ -8,6 +8,7 @@ void ui_start(void);
 void ui_start_setup_ap(void);
 void ui_enter_bt(void);
 void ui_enter_ya(void);
+void ui_enter_au(void);
 void ui_enter_fm(void);
 void ui_enter_dlna(void);
 void ui_enter_weather(void);
@@ -51,3 +52,6 @@ void ui_web_activity(void);  /* web click/move: wake screensaver, go home */
 bool ui_screensaver_on(void);
 bool ui_touch_enabled(void);
 void ui_alarm_tick(void);
+/* sleep timer: off (sound stops, screen dark) after `minutes`, 0 = cancel; any task */
+void ui_sleep_set(int minutes);
+int ui_sleep_left_s(void);  /* 0 = not running */

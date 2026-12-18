@@ -13,6 +13,7 @@ static const char *TAG = "settings";
 static settings_t s;
 static TaskHandle_t s_alarm_nvs;
 static volatile uint32_t s_alarm_gen;
+static volatile uint32_t s_main_gen;  /* settings_save_async() requests */
 
 static void alarm_nvs_task(void *arg);
 
@@ -72,6 +73,11 @@ void settings_load(void)
     s.bass = 0;
     s.mid = 0;
     s.treble = 0;
+    s.loudness = false;
+    s.agc = false;
+    s.balance = 0;
+    s.soft_start = true;
+    s.sd_mode = 0;
     s.alarm_on = false;
     s.alarm_h = 7;
     s.alarm_m = 30;
@@ -97,7 +103,7 @@ void settings_load(void)
         s.autoplay = nvs_bool(nvs, "autoplay", false);
         s.autoplay_st = nvs_i(nvs, "autoplaySt", 0);
         s.autoplay_src = nvs_i(nvs, "autoplaySrc", 0);
-        if (s.autoplay_src < SRC_STREAM || s.autoplay_src > SRC_YANDEX) {
+        if (s.autoplay_src < SRC_STREAM || s.autoplay_src > SRC_AUDIUS) {
             s.autoplay_src = SRC_STREAM;
         }
         nvs_str(nvs, "autoplayUrl", s.autoplay_url, sizeof(s.autoplay_url));
@@ -138,7 +144,7 @@ void settings_load(void)
         s.last_play_ok = nvs_bool(nvs, "lastOk", false);
         s.last_power_on = nvs_bool(nvs, "lastOn", s.last_play_ok);
         s.last_play_src = nvs_i(nvs, "lastSrc", -1);
-        if (s.last_play_src < SRC_STREAM || s.last_play_src > SRC_YANDEX) {
+        if (s.last_play_src < SRC_STREAM || s.last_play_src > SRC_AUDIUS) {
             s.last_play_src = -1;
         }
         s.last_play_st = nvs_i(nvs, "lastSt", -1);
@@ -148,6 +154,17 @@ void settings_load(void)
         s.bass = nvs_i(nvs, "bass", 0);
         s.mid = nvs_i(nvs, "mid", 0);
         s.treble = nvs_i(nvs, "treble", 0);
+        s.loudness = nvs_bool(nvs, "loud", false);
+        s.agc = nvs_bool(nvs, "agc", false);
+        s.balance = nvs_i(nvs, "bal", 0);
+        if (s.balance < -10 || s.balance > 10) {
+            s.balance = 0;
+        }
+        s.soft_start = nvs_bool(nvs, "soft", true);
+        s.sd_mode = nvs_i(nvs, "sdMode", 0);
+        if (s.sd_mode < 0 || s.sd_mode > 3) {
+            s.sd_mode = 0;
+        }
         s.alarm_on = nvs_bool(nvs, "alOn", false);
         s.alarm_h = nvs_i(nvs, "alH", 7);
         s.alarm_m = nvs_i(nvs, "alM", 30);
@@ -236,6 +253,11 @@ void settings_save(void)
     nvs_set_i32(nvs, "bass", s.bass);
     nvs_set_i32(nvs, "mid", s.mid);
     nvs_set_i32(nvs, "treble", s.treble);
+    nvs_set_u8(nvs, "loud", s.loudness);
+    nvs_set_u8(nvs, "agc", s.agc);
+    nvs_set_i32(nvs, "bal", s.balance);
+    nvs_set_u8(nvs, "soft", s.soft_start);
+    nvs_set_i32(nvs, "sdMode", s.sd_mode);
     nvs_commit(nvs);
     nvs_close(nvs);
 }
@@ -272,9 +294,19 @@ static void alarm_nvs_task(void *arg)
         do {
             vTaskDelay(pdMS_TO_TICKS(250));
         } while (ulTaskNotifyTake(pdTRUE, 0) != 0);
+        /* one task writes both: alarm and main settings never hit NVS at once */
+        static uint32_t done_alarm, done_main;
         uint32_t seen = s_alarm_gen;
-        alarm_nvs_write();
-        if (s_alarm_gen != seen) {
+        uint32_t seen_main = s_main_gen;
+        if (seen != done_alarm) {
+            alarm_nvs_write();
+            done_alarm = seen;
+        }
+        if (seen_main != done_main) {
+            settings_save();
+            done_main = seen_main;
+        }
+        if (s_alarm_gen != seen || s_main_gen != seen_main) {
             xTaskNotifyGive(s_alarm_nvs);
         }
     }
@@ -287,6 +319,21 @@ void settings_save_alarm(void)
         if (xTaskCreate(alarm_nvs_task, "al_nvs", 3072, NULL, 1, &s_alarm_nvs) != pdPASS) {
             s_alarm_nvs = NULL;
             alarm_nvs_write();
+            return;
+        }
+    }
+    xTaskNotifyGive(s_alarm_nvs);
+}
+
+/* settings_save() from a task with a PSRAM stack (the UI task): a flash write
+ * there panics the S3, so the NVS write runs in the al_nvs task (internal stack). */
+void settings_save_async(void)
+{
+    s_main_gen++;
+    if (!s_alarm_nvs) {
+        if (xTaskCreate(alarm_nvs_task, "al_nvs", 3072, NULL, 1, &s_alarm_nvs) != pdPASS) {
+            s_alarm_nvs = NULL;
+            ESP_LOGE(TAG, "nvs task failed, settings not saved");
             return;
         }
     }

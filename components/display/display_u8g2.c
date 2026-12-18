@@ -434,6 +434,43 @@ int display_utf8_width_ex(const char *s, int scale)
     return w;
 }
 
+/* Faux-bold unifont: every glyph is drawn bold + 1 times, 1 px apart (strokes get
+ * bold + 1 px thick), and the pen moves on by the glyph advance + spacing px. */
+static int utf8_bold_run(int x, int y_baseline, uint16_t color, const char *s, int bold, int spacing,
+                         int draw)
+{
+    if (!s) {
+        return 0;
+    }
+    if (bold < 0) {
+        bold = 0;
+    }
+    scale_set(1, 1);
+    u8_bind(u8g2_font_unifont_t_cyrillic);
+    int x0 = x;
+    while (*s) {
+        unsigned cp = next_cp(&s);
+        int adv = glyph_advance(cp, 0, 0, 0, 0);
+        if (draw) {
+            for (int i = 0; i <= bold; i++) {
+                (void)glyph_advance(cp, 1, x + i, y_baseline, color);
+            }
+        }
+        x += adv + spacing;
+    }
+    return x - x0;
+}
+
+void display_draw_utf8_bold(int x, int y_baseline, uint16_t color, const char *s, int bold, int spacing)
+{
+    (void)utf8_bold_run(x, y_baseline, color, s, bold, spacing, 1);
+}
+
+int display_utf8_width_bold(const char *s, int bold, int spacing)
+{
+    return utf8_bold_run(0, 0, 0, s, bold, spacing, 0);
+}
+
 int display_utf8_width(const char *s)
 {
     return display_utf8_width_ex(s, 1);

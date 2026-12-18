@@ -21,6 +21,20 @@ bool sd_file_is_usb(int idx);
 bool sd_file_is_dir(int idx);
 /* Next audio file in the open folder. dir is +1 or -1. -1 if there is none. */
 int sd_next_file(int idx, int dir);
+
+/* play order on SD/USB (settings "sdMode") */
+enum {
+    SD_MODE_LOOP = 0,     /* this folder, round and round */
+    SD_MODE_REPEAT = 1,   /* the same track again */
+    SD_MODE_SHUFFLE = 2,  /* random, each track once per round */
+    SD_MODE_NEXT_DIR = 3, /* to the end, then the next folder with tracks (a playlist stops) */
+};
+void sd_set_play_mode(int mode);
+int sd_play_mode(void);
+/* end of a track: what plays next (-1 = stop). SD_MODE_NEXT_DIR may open another folder. */
+int sd_auto_next(int idx);
+/* the next/prev buttons: like sd_next_file, but shuffle and next-folder apply forward */
+int sd_step_file(int idx, int dir);
 /* Open a folder row. False when idx is a file. */
 bool sd_open(int idx);
 const char *sd_browse_title(void);

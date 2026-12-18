@@ -55,8 +55,8 @@ def check_partitions(path):
     expect = {
         "nvs": (0x9000, 0x5000),
         "otadata": (0xE000, 0x2000),
-        "app0": (0x10000, 0x300000),
-        "spiffs": (0x310000, 0xE0000),
+        "app0": (0x10000, 0x500000),
+        "spiffs": (0x510000, 0xE0000),
     }
     for name, (offset, size) in expect.items():
         row = found[name]

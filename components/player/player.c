@@ -24,6 +24,8 @@
 #include "esp_opus_dec.h"
 #include "esp_vorbis_dec.h"
 #include "impl/esp_wav_dec.h"
+#include "agc.h"
+#include "loudness.h"
 #include "sdcard.h"
 #include "stations.h"
 #include "usb_play.h"
@@ -90,6 +92,28 @@ void __attribute__((weak)) mqtt_link_request(const char *what) { (void)what; }
 void __attribute__((weak)) ya_power(bool on) { (void)on; }
 void __attribute__((weak)) ya_track_eof(void) {}
 void __attribute__((weak)) ya_stream_failed(int code) { (void)code; }
+/* audius.c: the same for the Audius source */
+void __attribute__((weak)) au_power(bool on) { (void)on; }
+void __attribute__((weak)) au_track_eof(void) {}
+void __attribute__((weak)) au_stream_failed(int code) { (void)code; }
+/* sources that play a queue of whole tracks (size known, Range resume, EOF = next) */
+#define TRACK_SRC(s) ((s) == SRC_YANDEX || (s) == SRC_AUDIUS)
+static void track_src_eof(void)
+{
+    if (s_src == SRC_AUDIUS) {
+        au_track_eof();
+    } else {
+        ya_track_eof();
+    }
+}
+static void track_src_failed(int code)
+{
+    if (s_src == SRC_AUDIUS) {
+        au_stream_failed(code);
+    } else {
+        ya_stream_failed(code);
+    }
+}
 static void player_net_announce(int up, int force);
 static void player_net_mark_online(void);
 
@@ -249,6 +273,7 @@ static volatile int s_chime;
 static volatile int s_had_wan;
 static volatile int s_net_said; /* 0 none, 1 lost, 2 restored */
 static volatile int s_net_busy;
+static volatile int s_hello;  /* boot greeting playing: no AGC, no fade-in */
 static volatile int s_chime_done;
 static volatile uint32_t s_chime_gen;
 static int s_chime_saved_vol = -1;
@@ -1387,75 +1412,75 @@ static esp_err_t i2s_open(uint32_t rate, uint8_t ch)
     return e;
 }
 
-static int s_vu_l;
-static int s_vu_r;
-
-static void vu_raise(int *slot, int peak)
-{
-    int prev = __atomic_load_n(slot, __ATOMIC_RELAXED);
-    while (peak > prev &&
-           !__atomic_compare_exchange_n(slot, &prev, peak, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-    }
-}
+/* VU: per-channel sum of squares + frame count since the last take, so the meter shows
+ * RMS over the UI refresh window (~100 ms). A sample peak, as before, sits near full
+ * scale all the time on loud radio masters and does not follow the music.
+ * Writers hold the output lock, the UI task takes: a short spinlock between them. */
+static portMUX_TYPE s_vu_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint64_t s_vu_sq[2];
+static uint32_t s_vu_n;
 
 static void vu_note(const int16_t *pcm, int frames, int ch)
 {
-    int peak_l = 0;
-    int peak_r = 0;
+    uint64_t sl = 0;
+    uint64_t sr = 0;
     if (ch >= 2) {
         for (int i = 0; i < frames; i++) {
-            int l = pcm[2 * i];
-            int r = pcm[2 * i + 1];
-            if (l < 0) {
-                l = -l;
-            }
-            if (r < 0) {
-                r = -r;
-            }
-            if (l > peak_l) {
-                peak_l = l;
-            }
-            if (r > peak_r) {
-                peak_r = r;
-            }
+            int32_t l = pcm[2 * i];
+            int32_t r = pcm[2 * i + 1];
+            sl += (uint32_t)(l * l);
+            sr += (uint32_t)(r * r);
         }
     } else {
         for (int i = 0; i < frames; i++) {
-            int v = pcm[i];
-            if (v < 0) {
-                v = -v;
-            }
-            if (v > peak_l) {
-                peak_l = v;
-            }
+            int32_t v = pcm[i];
+            sl += (uint32_t)(v * v);
         }
-        peak_r = peak_l;
+        sr = sl;
     }
-    vu_raise(&s_vu_l, peak_l);
-    vu_raise(&s_vu_r, peak_r);
+    taskENTER_CRITICAL(&s_vu_mux);
+    s_vu_sq[0] += sl;
+    s_vu_sq[1] += sr;
+    s_vu_n += (uint32_t)frames;
+    if (s_vu_n > 32768) {
+        /* nobody takes (no VU on this screen): forget the old part, keep it bounded */
+        s_vu_sq[0] >>= 1;
+        s_vu_sq[1] >>= 1;
+        s_vu_n >>= 1;
+    }
+    taskEXIT_CRITICAL(&s_vu_mux);
 }
 
+/* RMS since the last call, sine-calibrated (full-scale sine = 32767), 0..32767.
+ * Taken before the volume control, so it is scaled by the UI volume here
+ * (0% volume = empty meter). Not by the DAC headroom of vol_q15_out(),
+ * or 100% would only reach a quarter of the meter on the PCM5102 route. */
 void player_vu_take(int *left, int *right)
 {
-    int l = __atomic_exchange_n(&s_vu_l, 0, __ATOMIC_RELAXED);
-    int r = __atomic_exchange_n(&s_vu_r, 0, __ATOMIC_RELAXED);
-    /* peaks are taken before the volume control: scale them by the UI volume
-     * (0% volume = empty meter). Not by the DAC headroom of vol_q15_out(),
-     * or 100% would only reach a quarter of the meter on the PCM5102 route. */
-    int vol = s_vol_q15;
-    l = (int)(((int64_t)l * vol) >> 15);
-    r = (int)(((int64_t)r * vol) >> 15);
-    if (l > 32767) {
-        l = 32767;
-    }
-    if (r > 32767) {
-        r = 32767;
+    uint64_t sq[2];
+    uint32_t n;
+    taskENTER_CRITICAL(&s_vu_mux);
+    sq[0] = s_vu_sq[0];
+    sq[1] = s_vu_sq[1];
+    n = s_vu_n;
+    s_vu_sq[0] = 0;
+    s_vu_sq[1] = 0;
+    s_vu_n = 0;
+    taskEXIT_CRITICAL(&s_vu_mux);
+    int lv[2] = {0, 0};
+    if (n) {
+        /* level as heard: after the AGC too (its gain changes only slowly) */
+        float k = 1.41421356f * (float)s_vol_q15 / 32767.0f * autovol_last_gain();
+        for (int c = 0; c < 2; c++) {
+            float v = sqrtf((float)sq[c] / (float)n) * k;
+            lv[c] = v > 32767.0f ? 32767 : (int)v;
+        }
     }
     if (left) {
-        *left = l;
+        *left = lv[0];
     }
     if (right) {
-        *right = r;
+        *right = lv[1];
     }
 }
 
@@ -1467,7 +1492,7 @@ static volatile int s_tone_gen;
 static int s_tone_seen = -1;
 static uint32_t s_tone_rate;
 static int s_tone_on;
-static float s_tone_pre = 1.0f;
+static int s_tone_boost;  /* largest band boost, dB: headroom the writer must keep */
 static float s_tone_coef[3][5];
 static float s_tone_state[3][4];
 
@@ -1556,6 +1581,16 @@ static float tone_norm(float hz, float rate)
     return f;
 }
 
+void player_set_loudness(bool on)
+{
+    loudness_set_enabled(on);  /* a flag only: the audio writer picks it up next block */
+}
+
+bool player_loudness(void)
+{
+    return loudness_enabled();
+}
+
 void player_set_tone(int bass, int mid, int treble)
 {
     s_tone_bass = tone_clamp(bass);
@@ -1605,7 +1640,7 @@ static void tone_sync(uint32_t rate)
     if (treble > boost) {
         boost = treble;
     }
-    s_tone_pre = powf(10.0f, -(float)boost / 20.0f);
+    s_tone_boost = boost;
     tone_low_shelf(s_tone_coef[0], tone_norm(500.0f, sr), (float)bass, 0.707f);
     tone_peak(s_tone_coef[1], tone_norm(1800.0f, sr), mid, 0.707f);
     tone_high_shelf(s_tone_coef[2], tone_norm(6000.0f, sr), (float)treble, 0.707f);
@@ -1613,9 +1648,10 @@ static void tone_sync(uint32_t rate)
     s_tone_on = 1;
 }
 
-static void tone_frame(int16_t *lr)
+/* g: volume and headroom in one factor (see pcm_write_locked) */
+static void tone_frame(int16_t *lr, float g)
 {
-    float s[2] = {(float)lr[0] * s_tone_pre, (float)lr[1] * s_tone_pre};
+    float s[2] = {(float)lr[0] * g, (float)lr[1] * g};
     tone_biquad(s, s_tone_coef[0], s_tone_state[0]);
     tone_biquad(s, s_tone_coef[1], s_tone_state[1]);
     tone_biquad(s, s_tone_coef[2], s_tone_state[2]);
@@ -1631,63 +1667,190 @@ static void tone_frame(int16_t *lr)
     }
 }
 
+/* ---- gain stages around the filters ------------------------------------------
+ * pre  (before tone/loudness, may boost): volume x AGC, limited by the filters' headroom
+ * post (after them, only cuts, ramped per block): soft start x sleep fade x balance */
+static volatile int s_bal;            /* -10 (left only) .. +10 (right only) */
+static volatile int s_soft_on = 1;    /* fade-in on a new station / source */
+static volatile float s_master_fade = 1.0f;  /* sleep timer fade-out, set by the UI */
+static uint32_t s_fx_gen = UINT32_MAX;
+static uint32_t s_fade_pos;           /* frames since the fade-in started */
+static uint32_t s_fade_len;           /* 0 = no fade running */
+static float s_post_l = 1.0f;         /* post gain at the end of the last block */
+static float s_post_r = 1.0f;
+#define SOFT_START_S 1.5f
+
+void player_set_balance(int bal)
+{
+    s_bal = bal < -10 ? -10 : (bal > 10 ? 10 : bal);
+}
+
+int player_balance(void)
+{
+    return s_bal;
+}
+
+void player_set_soft_start(bool on)
+{
+    s_soft_on = on ? 1 : 0;
+}
+
+bool player_soft_start(void)
+{
+    return s_soft_on != 0;
+}
+
+void player_set_agc(bool on)
+{
+    autovol_set_enabled(on);
+}
+
+bool player_agc(void)
+{
+    return autovol_enabled();
+}
+
+void player_set_master_fade(float g)
+{
+    s_master_fade = g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
+}
+
+static float fade_curve(uint32_t pos)
+{
+    if (!s_fade_len || pos >= s_fade_len) {
+        return 1.0f;
+    }
+    float t = (float)pos / (float)s_fade_len;
+    return t * t;  /* slow start, as the ear hears level */
+}
+
+/* stereo int16 in place, gain ramped from (l0,r0) to (l1,r1); all gains <= 1 */
+static void post_gain(int16_t *lr, int frames, float l0, float l1, float r0, float r1)
+{
+    float dl = (l1 - l0) / (float)frames;
+    float dr = (r1 - r0) / (float)frames;
+    for (int i = 0; i < frames; i++) {
+        lr[2 * i] = (int16_t)lrintf((float)lr[2 * i] * (l0 + dl * (float)i));
+        lr[2 * i + 1] = (int16_t)lrintf((float)lr[2 * i + 1] * (r0 + dr * (float)i));
+    }
+}
+
+static int16_t *stereo_buf(int frames)
+{
+    uint32_t need = (uint32_t)frames * 2u * sizeof(int16_t);
+    if (need > s_stereo_cap) {
+        int16_t *nbuf = heap_caps_realloc(s_stereo, need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!nbuf) {
+            return NULL;
+        }
+        s_stereo = nbuf;
+        s_stereo_cap = need;
+    }
+    return s_stereo;
+}
+
 static void pcm_write_locked(int16_t *pcm, int samples, uint8_t ch)
 {
     if (samples <= 0 || !pcm) {
         return;
     }
-    vu_note(pcm, samples, ch >= 2 ? 2 : 1);
-    tone_sync(s_i2s_rate ? s_i2s_rate : 44100);
-    int vol = vol_q15_out();
     int src_ch = (ch >= 2) ? 2 : 1;
-    int16_t *work = pcm;
-    int work_ch = src_ch;
-    if (s_tone_on && src_ch == 1) {
-        uint32_t need = (uint32_t)samples * 2u * sizeof(int16_t);
-        if (need > s_stereo_cap) {
-            int16_t *nbuf = heap_caps_realloc(s_stereo, need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (!nbuf) {
-                return;
-            }
-            s_stereo = nbuf;
-            s_stereo_cap = need;
-        }
-        for (int i = 0; i < samples; i++) {
-            s_stereo[2 * i] = pcm[i];
-            s_stereo[2 * i + 1] = pcm[i];
-        }
-        work = s_stereo;
-        work_ch = 2;
+    vu_note(pcm, samples, src_ch);
+    uint32_t rate = s_i2s_rate ? s_i2s_rate : 44100;
+    tone_sync(rate);
+    int vol = vol_q15_out();
+    int vol_pct = s_vol_pct;
+    /* the radio's own clips (hourly chime, doorbell, network voice) skip AGC and fade-in */
+    const int own_clip = s_chime || s_net_busy || s_hello;
+    uint32_t gen = s_gen;
+    if (gen != s_fx_gen && !own_clip) {
+        /* new station / track pick / source: fresh AGC level, fade in */
+        s_fx_gen = gen;
+        autovol_reset();
+        s_fade_pos = 0;
+        s_fade_len = s_soft_on ? (uint32_t)(SOFT_START_S * (float)rate) : 0;
     }
-    if (vol != 32767) {
-        for (int i = 0; i < samples * work_ch; i++) {
-            work[i] = (int16_t)(((int32_t)work[i] * vol) >> 15);
+    /* everything below works on stereo: mono is doubled first (balance needs two sides) */
+    int16_t *work = pcm;
+    if (src_ch == 1) {
+        work = stereo_buf(samples);
+        if (!work) {
+            return;
+        }
+        for (int i = samples - 1; i >= 0; i--) {
+            work[2 * i] = pcm[i];
+            work[2 * i + 1] = pcm[i];
+        }
+    }
+    const int work_ch = 2;
+
+    /* PRE: volume x AGC in float before the filters (better resolution at low volume).
+     * Headroom is ONE factor min(gain, 10^(-boost/20)): it only cuts when the boost would
+     * really clip. The old fixed pre-cut of 10^(-boost/20) on top of the volume made
+     * "bass +6" just 6 dB quieter mids with the bass where it was. */
+    const int loud = loudness_engaged(vol_pct);
+    float pre = (float)vol / 32767.0f;
+    if (!own_clip) {
+        pre *= autovol_process(work, samples, 2, rate);
+    }
+    if (s_tone_on || loud) {
+        float boost_db = (s_tone_on ? (float)s_tone_boost : 0.0f) +
+                         (loud ? loudness_boost_db(vol_pct) : 0.0f);
+        if (boost_db > 0.0f) {
+            float lim = powf(10.0f, -boost_db / 20.0f);
+            if (pre > lim) {
+                pre = lim;
+            }
         }
     }
     if (s_tone_on) {
         for (int i = 0; i < samples; i++) {
-            tone_frame(work + (i * work_ch));
+            tone_frame(work + (i * work_ch), pre);
         }
+        pre = 1.0f;  /* volume and headroom are in already */
     }
-    const int16_t *out = work;
-    int out_ch = work_ch;
-    if (work_ch == 1) {
-        uint32_t need = (uint32_t)samples * 2u * sizeof(int16_t);
-        if (need > s_stereo_cap) {
-            int16_t *nbuf = heap_caps_realloc(s_stereo, need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (!nbuf) {
-                return;
+    if (loud) {
+        /* we hold the output lock */
+        loudness_process(work, samples, rate, vol_pct, pre);
+        pre = 1.0f;
+    }
+    if (pre != 1.0f) {
+        int n = samples * 2;
+        if (pre < 1.0f) {
+            int q = (int)lrintf(pre * 32768.0f);
+            for (int i = 0; i < n; i++) {
+                work[i] = (int16_t)(((int32_t)work[i] * q) >> 15);
             }
-            s_stereo = nbuf;
-            s_stereo_cap = need;
+        } else {
+            /* AGC boost (peak-limited in autovol_process, the clamp only guards rounding) */
+            for (int i = 0; i < n; i++) {
+                float x = (float)work[i] * pre;
+                work[i] = (int16_t)(x > 32767.0f ? 32767 : (x < -32768.0f ? -32768 : lrintf(x)));
+            }
         }
-        for (int i = 0; i < samples; i++) {
-            s_stereo[2 * i] = pcm[i];
-            s_stereo[2 * i + 1] = pcm[i];
-        }
-        out = s_stereo;
-        out_ch = 2;
     }
+
+    /* POST: soft start x sleep fade x balance, ramped across the block (no zipper) */
+    float f1 = 1.0f;
+    if (s_fade_len && !own_clip) {
+        s_fade_pos += (uint32_t)samples;
+        f1 = fade_curve(s_fade_pos);
+        if (s_fade_pos >= s_fade_len) {
+            s_fade_len = 0;
+        }
+    }
+    f1 *= s_master_fade;
+    int bal = s_bal;
+    float l1 = f1 * (bal > 0 ? 1.0f - (float)bal / 10.0f : 1.0f);
+    float r1 = f1 * (bal < 0 ? 1.0f + (float)bal / 10.0f : 1.0f);
+    if (l1 != 1.0f || r1 != 1.0f || s_post_l != 1.0f || s_post_r != 1.0f) {
+        post_gain(work, samples, s_post_l, l1, s_post_r, r1);
+    }
+    s_post_l = l1;
+    s_post_r = r1;
+
+    const int16_t *out = work;
+    int out_ch = 2;
     size_t bytes = (size_t)samples * (size_t)out_ch * sizeof(int16_t);
     if (!s_tx || s_i2s_released) {
         return;
@@ -2885,7 +3048,7 @@ static void icy_run(const char *url, uint32_t gen, int kind)
         esp_http_client_set_header(c, "Icy-MetaData", "1");
         esp_http_client_set_header(c, "Accept", "*/*");
         esp_http_client_set_header(c, "Connection", "close");
-        const bool ya_resume = (s_src == SRC_YANDEX && ya_got > 0 && ya_len > 0);
+        const bool ya_resume = (TRACK_SRC(s_src) && ya_got > 0 && ya_len > 0);
         if (ya_resume) {
             char rg[40];
             snprintf(rg, sizeof(rg), "bytes=%lld-", (long long)ya_got);
@@ -2932,11 +3095,11 @@ static void icy_run(const char *url, uint32_t gen, int kind)
             net_fail++;
             /* Yandex links are signed and expire: a 4xx will not heal by retrying
              * the same URL, the yamusic module fetches a new link instead */
-            if (s_src == SRC_YANDEX && err == ESP_OK && code >= 400 && code < 500 && net_fail >= 2) {
+            if (TRACK_SRC(s_src) && err == ESP_OK && code >= 400 && code < 500 && net_fail >= 2) {
                 http_lock_give();
                 s_playing = 0;
                 s_net_state = "http error";
-                ya_stream_failed(code);
+                track_src_failed(code);
                 return;
             }
             vTaskDelay(pdMS_TO_TICKS(600));
@@ -2955,15 +3118,15 @@ static void icy_run(const char *url, uint32_t gen, int kind)
             http_lock_give();
             if (file_wait_played(gen)) {
                 s_playing = 0;
-                ya_track_eof();
+                track_src_eof();
             }
             return;
         }
         if (!s_chime && !ya_resume) {
             /* DLNA file: Content-Length gives the track size; radio has none (no bar) */
-            trk_begin(gen, (s_src == SRC_DLNA || s_src == SRC_YANDEX) ? esp_http_client_get_content_length(c) : 0);
+            trk_begin(gen, (s_src == SRC_DLNA || TRACK_SRC(s_src)) ? esp_http_client_get_content_length(c) : 0);
         }
-        if (s_src == SRC_YANDEX && !ya_resume) {
+        if (TRACK_SRC(s_src) && !ya_resume) {
             ya_len = esp_http_client_get_content_length(c);
             ya_got = 0;
         }
@@ -3177,7 +3340,7 @@ static void icy_run(const char *url, uint32_t gen, int kind)
                 vTaskDelay(pdMS_TO_TICKS(2));
             }
         }
-        const bool ya_cut = (s_src == SRC_YANDEX && ya_len > 0 && ya_got < ya_len);
+        const bool ya_cut = (TRACK_SRC(s_src) && ya_len > 0 && ya_got < ya_len);
         if (!ya_cut) {
             q_push_eos(gen, use_kind);
         }
@@ -3194,12 +3357,12 @@ static void icy_run(const char *url, uint32_t gen, int kind)
                 dlna_handle_eof();
                 break;
             }
-            if (s_src == SRC_YANDEX) {
+            if (TRACK_SRC(s_src)) {
                 /* the whole file is downloaded: let the queue play out, then the next track */
                 http_lock_give();
                 if (file_wait_played(gen)) {
                     s_playing = 0;
-                    ya_track_eof();
+                    track_src_eof();
                 }
                 return;
             }
@@ -3352,8 +3515,9 @@ static bool file_next_sd(char *url, size_t url_n, char *vfs, size_t vfs_n, uint3
     if (s_src != SRC_SD) {
         return false;
     }
-    int next = sd_next_file(sd_playing_index(), 1);
-    if (next < 0 || next == sd_playing_index()) {
+    int cur = sd_playing_index();
+    int next = sd_auto_next(cur);  /* play order: loop / repeat / shuffle / next folder */
+    if (next < 0 || (next == cur && sd_play_mode() != SD_MODE_REPEAT)) {
         return false;
     }
     const char *path = sd_file_path(next);
@@ -3611,6 +3775,18 @@ uint32_t player_play_yandex(const char *url, const char *title, const char *arti
     return s_gen;
 }
 
+uint32_t player_play_audius(const char *url, const char *title, const char *artist)
+{
+    play_http_src(url, SRC_AUDIUS);
+    if (title && title[0]) {
+        strlcpy(s_title, title, sizeof(s_title));
+    }
+    if (artist && artist[0]) {
+        strlcpy(s_artist, artist, sizeof(s_artist));
+    }
+    return s_gen;
+}
+
 uint32_t player_play_renderer(const char *url, const char *title, const char *artist)
 {
     play_http_src(url, SRC_DLNA);
@@ -3699,7 +3875,7 @@ bool player_pause(void)
         return true;
     }
     /* SD card / DLNA: hold the pipeline (s_playing stays 1 inside, see player_is_playing) */
-    if (s_playing && !s_main_paused && !s_chime && (s_src == SRC_SD || s_src == SRC_DLNA || s_src == SRC_YANDEX)) {
+    if (s_playing && !s_main_paused && !s_chime && (s_src == SRC_SD || s_src == SRC_DLNA || TRACK_SRC(s_src))) {
         s_main_paused = 1;
         return true;
     }
@@ -3786,6 +3962,10 @@ void player_source_power(play_source_t src, bool on)
             ya_power(false);
             return;
         }
+        if (src == SRC_AUDIUS) {
+            au_power(false);
+            return;
+        }
         if (s_src == src) {
             player_stop();
         }
@@ -3837,6 +4017,10 @@ void player_source_power(play_source_t src, bool on)
     }
     if (src == SRC_YANDEX) {
         ya_power(true);
+        return;
+    }
+    if (src == SRC_AUDIUS) {
+        au_power(true);
         return;
     }
     if (src == SRC_BT) {
@@ -3969,7 +4153,7 @@ void player_boot_resume(bool autoplay, play_source_t autoplay_src, int autoplay_
         return;
     }
     ESP_LOGI(TAG, "boot %s source=%d", autoplay ? "autoplay" : "resume", (int)src);
-    if (src == SRC_FM || src == SRC_BT || src == SRC_YANDEX) {
+    if (src == SRC_FM || src == SRC_BT || src == SRC_YANDEX || src == SRC_AUDIUS) {
         player_source_power(src, true);  /* Yandex: asks HA again once MQTT is up */
         return;
     }
@@ -4429,8 +4613,23 @@ static void runtime_load(void)
     (void)nvs_get_i32(nvs, "bass", &bass);
     (void)nvs_get_i32(nvs, "mid", &mid);
     (void)nvs_get_i32(nvs, "treble", &treble);
+    uint8_t loud = 0;
+    (void)nvs_get_u8(nvs, "loud", &loud);
+    uint8_t agc = 0;
+    (void)nvs_get_u8(nvs, "agc", &agc);
+    int32_t bal = 0;
+    (void)nvs_get_i32(nvs, "bal", &bal);
+    uint8_t soft = 1;
+    (void)nvs_get_u8(nvs, "soft", &soft);
+    int32_t sd_mode = 0;
+    (void)nvs_get_i32(nvs, "sdMode", &sd_mode);
     nvs_close(nvs);
     player_set_tone((int)bass, (int)mid, (int)treble);
+    player_set_loudness(loud != 0);
+    player_set_agc(agc != 0);
+    player_set_balance((int)bal);
+    player_set_soft_start(soft != 0);
+    sd_set_play_mode((int)sd_mode);
 #ifdef I2S_HAS_INTERNAL
     if (ext) {
         s_i2s_bclk = I2S_BCLK_EXT;
@@ -4532,7 +4731,7 @@ void player_media_text(char *buf, size_t n, int compact)
     if (!s_playing && !usb_play_active()) {
         return;
     }
-    if (s_src != SRC_STREAM && s_src != SRC_SD && s_src != SRC_DLNA && s_src != SRC_YANDEX) {
+    if (s_src != SRC_STREAM && s_src != SRC_SD && s_src != SRC_DLNA && !TRACK_SRC(s_src)) {
         return;
     }
     if (!s_codec[0]) {
@@ -4573,7 +4772,7 @@ void player_track_usb_note(uint32_t consumed, uint32_t frames, uint32_t rate)
 bool player_track_pos(int *pos_ms, int *dur_ms, int *permille)
 {
     int pos = 0, dur = 0, pm = -1;
-    bool ok = s_trk_gen == s_gen && (s_src == SRC_SD || s_src == SRC_DLNA || s_src == SRC_YANDEX);
+    bool ok = s_trk_gen == s_gen && (s_src == SRC_SD || s_src == SRC_DLNA || TRACK_SRC(s_src));
     if (ok) {
         int64_t total = s_trk_total;
         int64_t done = s_trk_done;
@@ -4790,6 +4989,7 @@ void player_play_hello(void)
     }
 
     ESP_LOGI(TAG, "Boot hello: play through before WiFi kind=%d", kind);
+    s_hello = 1;
     s_abort = 0;
     s_file_played = 0;
     s_playing = 1;
@@ -4799,6 +4999,7 @@ void player_play_hello(void)
     if (!seg) {
         heap_caps_free(buf);
         s_playing = 0;
+        s_hello = 0;
         return;
     }
     seg->buf = buf;
@@ -4807,6 +5008,7 @@ void player_play_hello(void)
     seg->fresh = 1;
     if (!q_push(seg, gen)) {
         s_playing = 0;
+        s_hello = 0;
         return;
     }
     q_push_eos(gen, kind);
@@ -4818,6 +5020,7 @@ void player_play_hello(void)
     }
     s_playing = 0;
     vTaskDelay(pdMS_TO_TICKS(200));
+    s_hello = 0;
     ESP_LOGI(TAG, "Boot hello done played=%d", s_file_played);
 }
 

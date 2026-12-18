@@ -7,6 +7,7 @@
 #include "display.h"
 #include "dlna.h"
 #include "yamusic.h"
+#include "audius.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -52,6 +53,7 @@ typedef enum {
     UI_FM,
     UI_BT,
     UI_YA,
+    UI_AU,
     UI_CLOCK,
     UI_WEATHER,
     UI_SEARCH,
@@ -59,14 +61,14 @@ typedef enum {
 } ui_mode_t;
 
 static const ui_mode_t k_all_tabs[] = {
-    UI_MAIN, UI_LIST, UI_SD, UI_DLNA, UI_FM, UI_BT, UI_YA, UI_CLOCK, UI_WEATHER, UI_SEARCH
+    UI_MAIN, UI_LIST, UI_SD, UI_DLNA, UI_FM, UI_BT, UI_YA, UI_AU, UI_CLOCK, UI_WEATHER, UI_SEARCH
 };
 /* both languages: TR() is a run-time choice, not usable in a static table */
 static const char *k_tab_lab_ru[] = {
-    "ПЛЕЕР", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "ЯНДЕКС", "ЧАСЫ", "ПОГОДА", "ПОИСК"
+    "ПЛЕЕР", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "ЯНДЕКС", "AUDIUS", "ЧАСЫ", "ПОГОДА", "ПОИСК"
 };
 static const char *k_tab_lab_en[] = {
-    "PLAYER", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "YANDEX", "CLOCK", "WX", "FIND"
+    "PLAYER", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "YANDEX", "AUDIUS", "CLOCK", "WX", "FIND"
 };
 enum { TAB_ALL_N = sizeof(k_all_tabs) / sizeof(k_all_tabs[0]) };
 
@@ -374,6 +376,7 @@ static void enter_mode(ui_mode_t m)
 
 void ui_enter_bt(void) { enter_mode(UI_BT); }
 void ui_enter_ya(void) { enter_mode(UI_YA); }
+void ui_enter_au(void) { enter_mode(UI_AU); }
 void ui_enter_fm(void) { enter_mode(UI_FM); }
 void ui_enter_dlna(void) { enter_mode(UI_DLNA); }
 void ui_enter_weather(void) { enter_mode(UI_WEATHER); }
@@ -670,17 +673,187 @@ static int next_stream(int idx, int dir)
     return 0;
 }
 
+static int ui_sleep_left_min(void);
+
 static void alarm_badge(char *buf, size_t n)
 {
     settings_t *s = settings_get();
-    if (!s->alarm_on) {
-        buf[0] = 0;
+    buf[0] = 0;
+    if (s->alarm_on) {
+        if (s->alarm_off_on) {
+            snprintf(buf, n, "A %02d:%02d-%02d:%02d", s->alarm_h, s->alarm_m, s->alarm_off_h, s->alarm_off_m);
+        } else {
+            snprintf(buf, n, "A %02d:%02d", s->alarm_h, s->alarm_m);
+        }
+    }
+    int sm = ui_sleep_left_min();
+    if (sm > 0) {  /* sleep timer: minutes left */
+        size_t l = strlen(buf);
+        if (l) {
+            snprintf(buf + l, n - l, " Z%d", sm);
+        } else {
+            snprintf(buf, n, TR("Сон %d мин", "Sleep %d min"), sm);
+        }
+    }
+}
+
+/* ---- alarm: the volume rises gently (from a fifth of the set level, 15 s) ---- */
+#define ALARM_RAMP_MS 15000
+static int s_ramp_from;
+static int s_ramp_to = -1;  /* -1 = no rise running */
+static int s_ramp_last;
+static TickType_t s_ramp_t0;
+
+static void alarm_ramp_start(int target)
+{
+    int from = target / 5;
+    if (from < 1) {
+        from = 1;
+    }
+    player_set_volume(from);
+    s_ramp_from = from;
+    s_ramp_to = target;
+    s_ramp_last = player_volume();
+    s_ramp_t0 = xTaskGetTickCount();
+}
+
+static void alarm_ramp_tick(void)
+{
+    if (s_ramp_to < 0) {
         return;
     }
-    if (s->alarm_off_on) {
-        snprintf(buf, n, "A %02d:%02d-%02d:%02d", s->alarm_h, s->alarm_m, s->alarm_off_h, s->alarm_off_m);
+    if (player_volume() != s_ramp_last) {
+        s_ramp_to = -1;  /* the user turned the knob: theirs from now on */
+        return;
+    }
+    uint32_t el = (uint32_t)((xTaskGetTickCount() - s_ramp_t0) * portTICK_PERIOD_MS);
+    int v = s_ramp_to;
+    if (el < ALARM_RAMP_MS) {
+        v = s_ramp_from + (int)((int64_t)(s_ramp_to - s_ramp_from) * el / ALARM_RAMP_MS);
+    }
+    if (v != s_ramp_last) {
+        player_set_volume(v);
+        s_ramp_last = player_volume();
+    }
+    if (el >= ALARM_RAMP_MS) {
+        s_ramp_to = -1;
+    }
+}
+
+/* the sound off and the screen dark: alarm STOP time and the sleep timer */
+static void audio_off_now(void)
+{
+    if (player_is_playing()) {
+        player_stop();
+    }
+    if (fm_is_on()) {
+        fm_stop();
+    }
+    display_sleep_backlight();
+}
+
+/* ---- sleep timer: off after N minutes, the last 30 s fade out ---- */
+#define SLEEP_FADE_MS 30000
+static const int k_sleep_min[] = {0, 15, 30, 60, 90, 120};
+#define SLEEP_STEPS ((int)(sizeof(k_sleep_min) / sizeof(k_sleep_min[0])))
+static volatile TickType_t s_sleep_end;  /* 0 = off */
+static volatile int s_sleep_step;        /* index into k_sleep_min the user picked */
+static int s_sleep_shown = -1;           /* minutes left on screen */
+static int s_sleep_faded;                /* the fade has touched the output */
+
+static void sleep_fade_reset(void)
+{
+    if (s_sleep_faded) {
+        player_set_master_fade(1.0f);
+        if (fm_is_on()) {
+            fm_set_volume(player_volume());
+        }
+        s_sleep_faded = 0;
+    }
+}
+
+int ui_sleep_left_s(void)
+{
+    TickType_t end = s_sleep_end;
+    if (!end) {
+        return 0;
+    }
+    int32_t left = (int32_t)(end - xTaskGetTickCount());
+    if (left <= 0) {
+        return 0;
+    }
+    return (int)(((int64_t)left * portTICK_PERIOD_MS + 999) / 1000);
+}
+
+static int ui_sleep_left_min(void)
+{
+    return (ui_sleep_left_s() + 59) / 60;
+}
+
+void ui_sleep_set(int minutes)
+{
+    if (minutes <= 0) {
+        s_sleep_end = 0;
+        s_sleep_step = 0;
+        sleep_fade_reset();
     } else {
-        snprintf(buf, n, "A %02d:%02d", s->alarm_h, s->alarm_m);
+        if (minutes > 720) {
+            minutes = 720;
+        }
+        TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS((uint32_t)minutes * 60000u);
+        s_sleep_end = end ? end : 1;
+        sleep_fade_reset();
+        int step = 0;
+        for (int i = 0; i < SLEEP_STEPS; i++) {
+            if (k_sleep_min[i] <= minutes) {
+                step = i;
+            }
+        }
+        s_sleep_step = step;
+    }
+    s_sleep_shown = -1;
+    ESP_LOGI(TAG, "sleep timer %d min", minutes > 0 ? minutes : 0);
+    ui_redraw();
+}
+
+/* the menu cell: off -> 15 -> 30 -> 60 -> 90 -> 120 -> off */
+static void sleep_cycle(void)
+{
+    int step = s_sleep_end ? (s_sleep_step + 1) % SLEEP_STEPS : 1;
+    ui_sleep_set(k_sleep_min[step]);
+}
+
+static void ui_sleep_tick(void)
+{
+    if (!s_sleep_end) {
+        return;
+    }
+    int32_t left = (int32_t)(s_sleep_end - xTaskGetTickCount()) * (int32_t)portTICK_PERIOD_MS;
+    if (left <= 0) {
+        ESP_LOGI(TAG, "sleep timer: off");
+        s_sleep_end = 0;
+        s_sleep_step = 0;
+        audio_off_now();
+        sleep_fade_reset();
+        s_sleep_shown = -1;
+        s_need_draw = 1;
+        return;
+    }
+    if (left < SLEEP_FADE_MS) {
+        float f = (float)left / (float)SLEEP_FADE_MS;
+        f *= f;
+        player_set_master_fade(f);
+        if (fm_is_on()) {
+            fm_set_volume((int)((float)player_volume() * f));
+        }
+        s_sleep_faded = 1;
+    }
+    int m = (left + 59999) / 60000;
+    if (m != s_sleep_shown) {
+        s_sleep_shown = m;
+        if (s_mode == UI_MAIN || s_mode == UI_MENU) {
+            s_need_draw = 1;
+        }
     }
 }
 
@@ -691,7 +864,7 @@ static void alarm_fire(void)
     s_last_action = xTaskGetTickCount();  // else the screensaver returned in the same loop
     enter_mode(UI_MAIN);
     display_wake_backlight();
-    player_set_volume(s->alarm_vol);
+    alarm_ramp_start(s->alarm_vol);
     int st = s->alarm_st;
     if (st < 0 || st >= stations_count() || !stations_is_stream(st)) {
         st = stations_boot_index();
@@ -756,13 +929,7 @@ void ui_alarm_tick(void)
     if (on_hit) {
         alarm_fire();
     } else {
-        if (player_is_playing()) {
-            player_stop();
-        }
-        if (fm_is_on()) {
-            fm_stop();
-        }
-        display_sleep_backlight();
+        audio_off_now();
     }
     if (s->alarm_days == 0 && (!on_hit || !s->alarm_off_on)) {
         s->alarm_on = false;
@@ -789,6 +956,8 @@ static const char *main_headline(void)
         return "DLNA";
     case SRC_YANDEX:
         return TR("Яндекс Музыка", "Yandex Music");
+    case SRC_AUDIUS:
+        return "Audius";
     default:
         return stations_name(stations_current());
     }
@@ -872,7 +1041,8 @@ static int main_track_progress(void)
     }
     case SRC_SD:
     case SRC_DLNA:
-    case SRC_YANDEX: {
+    case SRC_YANDEX:
+    case SRC_AUDIUS: {
         int pos = 0, dur = 0, pm = -1;
         if (!player_track_pos(&pos, &dur, &pm)) {
             return 0;
@@ -932,7 +1102,7 @@ static void draw_main(void)
         .alarm = alarm,
         /* station logo only for internet radio: not over FM / BT / SD-USB / DLNA */
         .logo_pix = (player_source() == SRC_STREAM && !fm_is_on() && !bt_playing()) ? logo_pixels() : NULL,
-        .ya_logo = player_source() == SRC_YANDEX,
+        .ya_logo = player_source() == SRC_YANDEX ? 1 : (player_source() == SRC_AUDIUS ? 2 : 0),
         .weather_fetched = wx.fetched,
         .weather_code = wx.code,
         .weather_temp = wx.temp,
@@ -1021,6 +1191,30 @@ static void draw_ya(void)
         .cover = logo_cover_pixels(),
         .cover_side = logo_cover_side(),
         .volume = player_volume(),
+    };
+    display_draw_ya(&info);
+}
+
+static void draw_au(void)
+{
+    int pos = 0, dur = 0, pm = -1;
+    int progress = -1;
+    const bool mine = player_source() == SRC_AUDIUS;
+    if (mine && player_track_pos(&pos, &dur, &pm)) {
+        progress = dur > 0 ? (int)((int64_t)pos * 1000 / dur) : (pm >= 0 ? pm : -1);
+    }
+    display_ya_info_t info = {
+        .pwr_on = mine && (player_is_playing() || player_is_paused()),
+        .playing = au_playing(),
+        .progress = progress,
+        .status = au_status_text(),
+        .artist = mine ? player_artist() : "",
+        .title = mine ? player_title() : "",
+        .cover = mine ? logo_cover_pixels() : NULL,
+        .cover_side = logo_cover_side(),
+        .volume = player_volume(),
+        .service = 1,
+        .wave_label = au_mode_label(),
     };
     display_draw_ya(&info);
 }
@@ -1172,10 +1366,79 @@ static void draw_search(void)
     display_set_nav_focus(0);
 }
 
+/* Tabs menu: the tabs, then the switch cells (MENU_LOUD, MENU_SLEEP), then HOME
+ * (= MENU_N, touch only). */
+#define MENU_LOUD TAB_N
+#define MENU_SLEEP (TAB_N + 1)
+#define MENU_N (TAB_N + 2)
+
+/* the longest label that fits the cell: full word + state, short + state, short only */
+static const char *menu_loud_label(char *buf, size_t n)
+{
+    int bw = 0, bh = 0;
+    display_menu_cell(MENU_LOUD, MENU_N, NULL, NULL, &bw, &bh);
+    const int on = player_loudness();
+    const char *st = on ? TR("вкл", "on") : TR("выкл", "off");
+    const char *full = TR("Тонкомпенсация", "Loudness");
+    const char *brief = TR("Тонкомп.", "Loudness");
+    if (bh >= 34) {
+        const char *w = display_utf8_width_ex(full, 1) <= bw - 6 ? full : brief;
+        snprintf(buf, n, "%s\n%s", w, st);
+        return buf;
+    }
+    snprintf(buf, n, "%s: %s", brief, st);
+    if (display_utf8_width_ex(buf, 1) <= bw - 6) {
+        return buf;
+    }
+    return brief;  /* state still shows as the green tint */
+}
+
+static void menu_loud_toggle(void)
+{
+    settings_t *st = settings_get();
+    st->loudness = !player_loudness();
+    player_set_loudness(st->loudness);
+    settings_save_async();  /* UI stack is in PSRAM: no flash write from here */
+    ESP_LOGI(TAG, "loudness %s", st->loudness ? "on" : "off");
+}
+
+/* sleep timer cell: "Sleep timer" + "off" / "25 min" */
+static const char *menu_sleep_label(char *buf, size_t n)
+{
+    int bw = 0, bh = 0;
+    display_menu_cell(MENU_SLEEP, MENU_N, NULL, NULL, &bw, &bh);
+    char st[24];
+    int m = ui_sleep_left_min();
+    if (m > 0) {
+        snprintf(st, sizeof(st), TR("%d мин", "%d min"), m);
+    } else {
+        strlcpy(st, TR("выкл", "off"), sizeof(st));
+    }
+    const char *full = TR("Таймер сна", "Sleep timer");
+    const char *brief = TR("Сон", "Sleep");
+    if (bh >= 34) {
+        const char *w = display_utf8_width_ex(full, 1) <= bw - 6 ? full : brief;
+        snprintf(buf, n, "%s\n%s", w, st);
+        return buf;
+    }
+    snprintf(buf, n, "%s: %s", brief, st);
+    return buf;
+}
+
 static void draw_menu(void)
 {
-    display_set_nav_focus(s_menu_sel == TAB_N ? 1 : 0);  /* HOME focused with the knob */
-    display_draw_menu(k_tab_lab, TAB_N, s_menu_sel);
+    const char *lab[TAB_ALL_N + 2];
+    char loud[64];
+    char sleep[64];
+    int n = TAB_N;
+    for (int i = 0; i < n; i++) {
+        lab[i] = k_tab_lab[i];
+    }
+    lab[MENU_LOUD] = menu_loud_label(loud, sizeof(loud));
+    lab[MENU_SLEEP] = menu_sleep_label(sleep, sizeof(sleep));
+    display_set_nav_focus(s_menu_sel == MENU_N ? 1 : 0);  /* HOME focused with the knob */
+    int lit = (player_loudness() ? 1 << MENU_LOUD : 0) | (s_sleep_end ? 1 << MENU_SLEEP : 0);
+    display_draw_menu_ex(lab, MENU_N, s_menu_sel, lit);
     display_set_nav_focus(0);
 }
 
@@ -1982,6 +2245,7 @@ void ui_draw_now(void)
     case UI_SD: draw_sd(); break;
     case UI_BT: draw_bt(); break;
     case UI_YA: draw_ya(); break;
+    case UI_AU: draw_au(); break;
     case UI_FM: draw_fm(); break;
     case UI_DLNA: draw_dlna(); break;
     case UI_WEATHER: draw_weather(1); break;
@@ -2192,6 +2456,27 @@ static int hit_ya(int x, int y)
     case 3: ya_pp(); return 1;
     case 4: ya_stop(); return 1;
     case 5: ya_next(); return 1;
+    case 6: player_set_volume(player_volume() - 5); return 1;
+    case 7: player_set_volume(player_volume() + 5); return 1;
+    case 8: player_set_volume(((x - VOL_BAR_X) * 100) / VOL_BAR_W); return 1;
+    default: break;
+    }
+    return hit_nav(x, y);
+}
+
+static int hit_au(int x, int y)
+{
+    if (y >= SRC_PWR_Y && y < SRC_PWR_Y + SRC_PWR_H && x >= SRC_PWR_X && x < SRC_PWR_X + SRC_PWR_W) {
+        bool on = player_source() == SRC_AUDIUS && (player_is_playing() || player_is_paused());
+        player_source_power(SRC_AUDIUS, !on);
+        return 1;
+    }
+    switch (display_ya_hit(x, y)) {
+    case 1: au_genre_next(); return 1; /* genre after genre, then the favourites */
+    case 2: au_prev(); return 1;
+    case 3: au_pp(); return 1;
+    case 4: au_stop(); return 1;
+    case 5: au_next(); return 1;
     case 6: player_set_volume(player_volume() - 5); return 1;
     case 7: player_set_volume(player_volume() + 5); return 1;
     case 8: player_set_volume(((x - VOL_BAR_X) * 100) / VOL_BAR_W); return 1;
@@ -2591,12 +2876,18 @@ static int hit_search(int x, int y)
 
 static int hit_menu(int x, int y)
 {
-    for (int i = 0; i < TAB_N; i++) {
+    for (int i = 0; i < MENU_N; i++) {
         int bx, by, bw, bh;
-        display_menu_cell(i, TAB_N, &bx, &by, &bw, &bh);
+        display_menu_cell(i, MENU_N, &bx, &by, &bw, &bh);
         if (x >= bx && x < bx + bw && y >= by && y < by + bh) {
             s_menu_sel = i;
-            enter_mode(k_tabs[i]);
+            if (i == MENU_LOUD) {
+                menu_loud_toggle();  /* stay in the menu, the cell shows the new state */
+            } else if (i == MENU_SLEEP) {
+                sleep_cycle();
+            } else {
+                enter_mode(k_tabs[i]);
+            }
             return 1;
         }
     }
@@ -2642,6 +2933,7 @@ int ui_on_tap(int x, int y)
     case UI_SD: used = hit_sd(x, y); break;
     case UI_BT: used = hit_bt(x, y); break;
     case UI_YA: used = hit_ya(x, y); break;
+    case UI_AU: used = hit_au(x, y); break;
     case UI_FM: used = hit_fm(x, y); break;
     case UI_DLNA: used = hit_dlna(x, y); break;
     case UI_WEATHER: used = hit_weather(x, y); break;
@@ -2837,6 +3129,10 @@ static void main_skip(int dir)
         (dir > 0 ? ya_next() : ya_restart());
         return;
     }
+    if (src == SRC_AUDIUS) {
+        (dir > 0 ? au_next() : au_prev());
+        return;
+    }
     if (src == SRC_BT) {
         if (!bt_is_on()) {
             bt_link_start();
@@ -2860,7 +3156,7 @@ static void main_skip(int dir)
         if (i < 0) {
             i = s_sd_sel;
         }
-        i = sd_next_file(i, dir);
+        i = sd_step_file(i, dir);  /* shuffle / next folder apply to "next" too */
         if (i < 0) {
             return;
         }
@@ -2884,6 +3180,10 @@ static void main_browse(int dir)
     play_source_t src = player_source();
     if (src == SRC_YANDEX) {
         (dir > 0 ? ya_next() : ya_restart());
+        return;
+    }
+    if (src == SRC_AUDIUS) {
+        (dir > 0 ? au_next() : au_prev());
         return;
     }
     if (src == SRC_BT) {
@@ -2934,6 +3234,10 @@ static void main_browse_play(void)
         ya_pp();
         return;
     }
+    if (src == SRC_AUDIUS) {
+        au_pp();
+        return;
+    }
     if (src == SRC_BT) {
         return;
     }
@@ -2970,6 +3274,10 @@ static void main_pp(void)
     play_source_t src = player_source();
     if (src == SRC_YANDEX) {
         ya_pp();
+        return;
+    }
+    if (src == SRC_AUDIUS) {
+        au_pp();
         return;
     }
     if (src == SRC_BT) {
@@ -3019,6 +3327,10 @@ static void main_stop(void)
 {
     if (player_source() == SRC_YANDEX) {
         ya_stop();
+        return;
+    }
+    if (player_source() == SRC_AUDIUS) {
+        au_stop();
         return;
     }
     if (player_source() == SRC_BT) {
@@ -3099,7 +3411,7 @@ static void handle_enc_turn(int step)
     }
     switch (s_mode) {
     case UI_MENU: {
-        int last = display_touch_ui() ? TAB_N : TAB_N - 1;  /* TAB_N = HOME button */
+        int last = display_touch_ui() ? MENU_N : MENU_N - 1;  /* MENU_N = HOME button */
         s_menu_sel += step > 0 ? 1 : -1;
         if (s_menu_sel < 0) {
             s_menu_sel = last;
@@ -3133,6 +3445,7 @@ static void handle_enc_turn(int step)
         }
         break;
     case UI_YA:
+    case UI_AU:
         enc_vol(step);
         break;
     case UI_BT:
@@ -3294,7 +3607,11 @@ static void handle_enc_clicks(int n)
     case UI_MENU:
         if (n == 1 && s_menu_sel >= 0 && s_menu_sel < TAB_N) {
             enter_mode(k_tabs[s_menu_sel]);
-        } else if (n == 1 && s_menu_sel == TAB_N) {
+        } else if (n == 1 && s_menu_sel == MENU_LOUD) {
+            menu_loud_toggle();
+        } else if (n == 1 && s_menu_sel == MENU_SLEEP) {
+            sleep_cycle();
+        } else if (n == 1 && s_menu_sel == MENU_N) {
             go_home();
         }
         break;
@@ -3344,6 +3661,15 @@ static void handle_enc_clicks(int n)
             ya_next();
         } else if (n == 3) {
             ya_restart();
+        }
+        break;
+    case UI_AU:
+        if (n == 1) {
+            au_pp();
+        } else if (n == 2) {
+            au_next();
+        } else if (n == 3) {
+            au_genre_next();
         }
         break;
     case UI_BT:
@@ -3653,6 +3979,11 @@ static void handle_ir_cmd(void)
         ir_back();
         return;
     }
+    if (!strcmp(a, "sleep")) {  /* sleep timer: off -> 15 -> 30 -> 60 -> 90 -> 120 -> off */
+        sleep_cycle();
+        s_need_draw = 1;
+        return;
+    }
     if (!strcmp(a, "ok")) {
         handle_remote(UI_RC_ENC_CLICK);
         return;
@@ -3758,6 +4089,8 @@ static void handle_ir_cmd(void)
             enter_mode(UI_BT);
         } else if (!strcmp(n, "yandex")) {
             enter_mode(UI_YA);
+        } else if (!strcmp(n, "audius")) {
+            enter_mode(UI_AU);
         } else if (!strcmp(n, "clock")) {
             enter_mode(UI_CLOCK);
         } else if (!strcmp(n, "weather")) {
@@ -3782,6 +4115,8 @@ static void handle_ir_cmd(void)
             player_source_power(SRC_BT, true);
         } else if (!strcmp(s, "yandex")) {
             player_source_power(SRC_YANDEX, true);
+        } else if (!strcmp(s, "audius")) {
+            player_source_power(SRC_AUDIUS, true);
         }
         s_need_draw = 1;
         return;
@@ -3843,7 +4178,8 @@ static void ui_follow_source(void)
         return;
     }
     if ((s_mode == UI_FM && src != SRC_FM) || (s_mode == UI_BT && src != SRC_BT) ||
-        (s_mode == UI_DLNA && src != SRC_DLNA) || (s_mode == UI_YA && src != SRC_YANDEX)) {
+        (s_mode == UI_DLNA && src != SRC_DLNA) || (s_mode == UI_YA && src != SRC_YANDEX) ||
+        (s_mode == UI_AU && src != SRC_AUDIUS)) {
         go_home();
     }
 }
@@ -3873,6 +4209,8 @@ static void ui_task(void *arg)
             }
         }
         ui_alarm_tick();
+        alarm_ramp_tick();
+        ui_sleep_tick();
         ui_chime_tick();
         TickType_t now_t = xTaskGetTickCount();
         if (s_enc_aux == 3 && now_t - s_enc_aux_at > pdMS_TO_TICKS(5000)) {
@@ -3993,7 +4331,7 @@ static void ui_task(void *arg)
             display_refresh_time(tbuf, dbuf, wday, ip,
                                  player_is_playing() && player_source() != SRC_FM && player_source() != SRC_BT,
                                  player_buffer_percent(), media);
-        } else if (s_mode == UI_YA && !s_touch_hold && sec >= 0 && sec != last_sec) {
+        } else if ((s_mode == UI_YA || s_mode == UI_AU) && !s_touch_hold && sec >= 0 && sec != last_sec) {
             last_sec = sec;  /* status, track and progress come from HA / the stream */
             ui_draw_now();
         } else if (s_mode == UI_WEATHER && !s_touch_hold &&

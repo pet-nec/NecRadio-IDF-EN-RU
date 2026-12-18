@@ -10,6 +10,7 @@
 #include "encoder.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "logo.h"
@@ -33,6 +34,7 @@
 #include "weather.h"
 #include "mqttlink.h"
 #include "yamusic.h"
+#include "audius.h"
 
 static const char *TAG = "NecRadio";
 
@@ -53,9 +55,40 @@ static void rgb_task(void *arg)
 }
 #endif
 
+/* Rollback (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE): a firmware installed over the air
+ * starts as "pending verify". If it crashes or hangs before it is confirmed, the next
+ * reset boots the previous one again. It is confirmed after a minute of normal running
+ * (display, Wi-Fi, web and the stream are up by then). A bootloader from before this
+ * option (old cable flash) ignores the state: then nothing changes. */
+static void ota_confirm_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(60000));
+    esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+    ESP_LOGI(TAG, "new firmware confirmed: %s", esp_err_to_name(e));
+    vTaskDelete(NULL);
+}
+
+static void ota_rollback_check(void)
+{
+    const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
+    if (bad) {
+        ESP_LOGW(TAG, "an update in %s did not start and was rolled back", bad->label);
+    }
+    esp_ota_img_states_t st;
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGW(TAG, "first start after an update: confirming in 60 s");
+        if (xTaskCreate(ota_confirm_task, "ota_ok", 3072, NULL, 1, NULL) != pdPASS) {
+            (void)esp_ota_mark_app_valid_cancel_rollback();  /* no task: never roll back a working one */
+        }
+    }
+}
+
 void app_boot(void)
 {
     crash_note_init();
+    ota_rollback_check();
     ESP_LOGI(TAG, "NecRadio IDF " FW_VERSION);
     ESP_LOGI(TAG, "%s", crash_note_text());
     ESP_LOGI(TAG, "Arduino Universal firmware is a separate project and stays untouched");
@@ -160,6 +193,9 @@ void app_boot(void)
     dlna_set_redraw(ui_redraw);
     if (ya_start() != ESP_OK) {
         ESP_LOGW(TAG, "Yandex Music init failed");
+    }
+    if (au_start() != ESP_OK) {
+        ESP_LOGW(TAG, "Audius init failed");
     }
     encoder_start();
     ui_set_screensaver(settings_get()->screensaver);

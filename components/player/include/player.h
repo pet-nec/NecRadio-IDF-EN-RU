@@ -16,6 +16,8 @@ void player_play_dlna(const char *url);
 uint32_t player_play_renderer(const char *url, const char *title, const char *artist);
 /* Yandex Music track (direct MP3 link) as SRC_YANDEX; ya_track_eof() when it has played */
 uint32_t player_play_yandex(const char *url, const char *title, const char *artist);
+/* Audius track as SRC_AUDIUS; au_track_eof() when it has played */
+uint32_t player_play_audius(const char *url, const char *title, const char *artist);
 uint32_t player_gen(void);
 /* SD / DLNA pipeline held by player_pause() */
 bool player_is_paused(void);
@@ -52,6 +54,20 @@ bool player_is_playing(void);
 int player_volume(void);
 void player_set_volume(int percent);
 void player_set_tone(int bass, int mid, int treble);
+/* loudness (тонкомпенсация): bass/treble lift that follows the volume; NVS key "loud" */
+void player_set_loudness(bool on);
+bool player_loudness(void);
+/* auto volume (AGC): station level riding toward one target; NVS key "agc" */
+void player_set_agc(bool on);
+bool player_agc(void);
+/* balance -10 (left only) .. 0 .. +10 (right only); NVS key "bal" */
+void player_set_balance(int bal);
+int player_balance(void);
+/* soft start: 1.5 s fade-in on a new station / source; NVS key "soft" (default on) */
+void player_set_soft_start(bool on);
+bool player_soft_start(void);
+/* extra output gain 0..1 (sleep timer fade-out); not saved */
+void player_set_master_fade(float g);
 int player_index(void);
 const char *player_last_url(void);
 const char *player_title(void);

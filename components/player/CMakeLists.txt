@@ -75,6 +75,7 @@ idf_component_register(
         mbedtls
         driver
         esp_audio_codec
+        loudness
     EMBED_FILES
         "${NR_HELLO_WAV}"
         "${NR_HELLO_MP3}"

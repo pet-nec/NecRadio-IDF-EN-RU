@@ -327,17 +327,14 @@ static int play_one(int idx, uint8_t **pcm, uint32_t *pcm_cap)
 
 static int next_idx(int idx)
 {
-    int n = sd_file_count();
-    if (n <= 0) {
+    int j = sd_auto_next(idx);  /* play order: loop / repeat / shuffle / next folder */
+    if (j < 0 || !sd_file_is_usb(j) || sd_file_is_dir(j)) {
         return -1;
     }
-    for (int i = 1; i <= n; i++) {
-        int j = (idx + i) % n;
-        if (sd_file_is_usb(j) && !sd_file_is_dir(j)) {
-            return j;
-        }
+    if (j == idx && sd_play_mode() != SD_MODE_REPEAT) {
+        return -1;  /* the only track and no repeat: stop */
     }
-    return -1;
+    return j;
 }
 
 static void usb_play_task(void *arg)
@@ -368,6 +365,7 @@ static void usb_play_task(void *arg)
                 break;
             }
             ESP_LOGI(TAG, "next %d", nxt);
+            sd_set_playing(nxt);  /* the list shows the track that plays */
             vTaskDelay(pdMS_TO_TICKS(400));
             idx = nxt;
         }

@@ -35,6 +35,110 @@ static volatile bool s_trying;       /* setup screen is testing a network right 
 static char s_ssid[33];
 static char s_ap_status[64];  /* ensure_wifi() */
 
+/* Saved networks. Slot 0 is the old "ssid"/"pass" pair (setup portal, flasher, /wifisave);
+ * slots 1..4 are "ssid1".."ssid4". s_nets is the compact list of the filled slots. */
+#define WIFI_SLOTS 5
+typedef struct {
+    char ssid[33];
+    char pass[65];
+    int slot;
+} wifi_net_t;
+static wifi_net_t s_nets[WIFI_SLOTS];
+static int s_net_n;
+static volatile int s_net_cur;
+static int s_fail_streak;
+static volatile bool s_scanning;  /* boot scan: STA_START must not connect yet */
+#define WIFI_HOSTNAME "necradio"  /* DHCP name and necradio.local (mdns_lite) */
+
+static void slot_keys(int slot, char *ks, char *kp)
+{
+    if (slot == 0) {
+        strcpy(ks, "ssid");
+        strcpy(kp, "pass");
+    } else {
+        sprintf(ks, "ssid%d", slot);
+        sprintf(kp, "pass%d", slot);
+    }
+}
+
+static int load_nets(void)
+{
+    s_net_n = 0;
+    nvs_handle_t nvs;
+    if (nvs_open("wifi", NVS_READONLY, &nvs) != ESP_OK) {
+        return 0;
+    }
+    for (int slot = 0; slot < WIFI_SLOTS; slot++) {
+        char ks[8], kp[8];
+        slot_keys(slot, ks, kp);
+        wifi_net_t *w = &s_nets[s_net_n];
+        size_t n = sizeof(w->ssid);
+        if (nvs_get_str(nvs, ks, w->ssid, &n) != ESP_OK || !w->ssid[0]) {
+            continue;
+        }
+        n = sizeof(w->pass);
+        if (nvs_get_str(nvs, kp, w->pass, &n) != ESP_OK) {
+            w->pass[0] = 0;
+        }
+        w->slot = slot;
+        s_net_n++;
+    }
+    nvs_close(nvs);
+    if (s_net_cur >= s_net_n) {
+        s_net_cur = 0;
+    }
+    return s_net_n;
+}
+
+static esp_err_t sta_apply(int i)
+{
+    if (i < 0 || i >= s_net_n) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    wifi_config_t wcfg = {0};
+    strlcpy((char *)wcfg.sta.ssid, s_nets[i].ssid, sizeof(wcfg.sta.ssid));
+    strlcpy((char *)wcfg.sta.password, s_nets[i].pass, sizeof(wcfg.sta.password));
+    wcfg.sta.threshold.authmode = s_nets[i].pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    wcfg.sta.pmf_cfg.capable = true;
+    wcfg.sta.pmf_cfg.required = false;
+    wcfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;      /* WPA3 / WPA2-WPA3 routers */
+    wcfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;  /* strongest AP of that name, not the first */
+    wcfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    s_net_cur = i;
+    strlcpy(s_ssid, s_nets[i].ssid, sizeof(s_ssid));
+    return esp_wifi_set_config(WIFI_IF_STA, &wcfg);
+}
+
+/* several saved networks: the one that is here and strongest */
+static int pick_by_scan(void)
+{
+    wifi_scan_config_t sc = {0};
+    if (esp_wifi_scan_start(&sc, true) != ESP_OK) {
+        return 0;
+    }
+    uint16_t n = 0;
+    (void)esp_wifi_scan_get_ap_num(&n);
+    wifi_ap_record_t *rec = n ? calloc(n, sizeof(*rec)) : NULL;
+    if (!rec) {
+        (void)esp_wifi_clear_ap_list();
+        return 0;
+    }
+    (void)esp_wifi_scan_get_ap_records(&n, rec);
+    int best = -1;
+    int best_rssi = -1000;
+    for (int i = 0; i < s_net_n; i++) {
+        for (int k = 0; k < n; k++) {
+            if (!strcmp((const char *)rec[k].ssid, s_nets[i].ssid) && rec[k].rssi > best_rssi) {
+                best_rssi = rec[k].rssi;
+                best = i;
+            }
+        }
+    }
+    free(rec);
+    ESP_LOGI(TAG, "scan: %s %d dBm", best >= 0 ? s_nets[best].ssid : "(none of the saved)", best_rssi);
+    return best >= 0 ? best : 0;
+}
+
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data);
 
 static esp_err_t ensure_wifi(void)
@@ -60,7 +164,7 @@ static esp_err_t ensure_wifi(void)
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (!s_setup_mode) {
+        if (!s_setup_mode && !s_scanning) {
             esp_wifi_connect();
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -77,6 +181,17 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             return;
         }
         ESP_LOGW(TAG, "disconnected (reason %d), retry", s_last_reason);
+        if (s_scanning) {
+            return;
+        }
+        if (s_net_n > 1 && ++s_fail_streak >= 3) {
+            /* this network is gone (moved, router off): try the next saved one */
+            s_fail_streak = 0;
+            int nx = (s_net_cur + 1) % s_net_n;
+            if (sta_apply(nx) == ESP_OK) {
+                ESP_LOGW(TAG, "switching to saved network '%s'", s_nets[nx].ssid);
+            }
+        }
         esp_wifi_connect();
         if (s_ev) {
             xEventGroupSetBits(s_ev, WIFI_FAIL);
@@ -85,13 +200,14 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         ip_event_got_ip_t *ev = data;
         ESP_LOGI(TAG, "got ip " IPSTR, IP2STR(&ev->ip_info.ip));
         s_ready = true;
+        s_fail_streak = 0;
         if (s_ev) {
             xEventGroupSetBits(s_ev, WIFI_GOT_IP);
         }
     }
 }
 
-static esp_err_t read_arduino_wifi(char *ssid, size_t ssid_sz, char *pass, size_t pass_sz)
+__attribute__((unused)) static esp_err_t read_arduino_wifi(char *ssid, size_t ssid_sz, char *pass, size_t pass_sz)
 {
     nvs_handle_t nvs;
     esp_err_t err = nvs_open("wifi", NVS_READONLY, &nvs);
@@ -118,41 +234,39 @@ static esp_err_t read_arduino_wifi(char *ssid, size_t ssid_sz, char *pass, size_
 
 esp_err_t wifi_sta_connect(int timeout_ms)
 {
-    char ssid[33] = {0};
-    char pass[65] = {0};
-    esp_err_t err = read_arduino_wifi(ssid, sizeof(ssid), pass, sizeof(pass));
-    if (err != ESP_OK || ssid[0] == 0) {
+    if (load_nets() == 0 || s_nets[0].ssid[0] == 0) {
         ESP_LOGE(TAG, "no SSID in NVS namespace wifi");
         return ESP_ERR_NOT_FOUND;
     }
-
     s_ev = xEventGroupCreate();
-    esp_netif_create_default_wifi_sta();
-
-    err = ensure_wifi();
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    if (sta) {
+        (void)esp_netif_set_hostname(sta, WIFI_HOSTNAME);  /* the router lists "necradio" */
+    }
+    esp_err_t err = ensure_wifi();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "wifi init %s", esp_err_to_name(err));
         return err;
     }
-
-    wifi_config_t wcfg = {0};
-    strlcpy((char *)wcfg.sta.ssid, ssid, sizeof(wcfg.sta.ssid));
-    strlcpy((char *)wcfg.sta.password, pass, sizeof(wcfg.sta.password));
-    wcfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
-    wcfg.sta.pmf_cfg.capable = true;
-    wcfg.sta.pmf_cfg.required = false;
-    wcfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;  /* WPA3 / WPA2-WPA3 routers */
-    wcfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;  /* strongest AP of that name, not the first */
-    wcfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wcfg));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    s_wifi_started = true;
+    if (s_net_n > 1) {
+        /* several saved networks: scan once, join the strongest one that is here */
+        s_scanning = true;
+        ESP_ERROR_CHECK(sta_apply(0));
+        ESP_ERROR_CHECK(esp_wifi_start());
+        s_wifi_started = true;
+        int pick = pick_by_scan();
+        s_scanning = false;
+        ESP_ERROR_CHECK(sta_apply(pick));
+        esp_wifi_connect();
+    } else {
+        ESP_ERROR_CHECK(sta_apply(0));
+        ESP_ERROR_CHECK(esp_wifi_start());
+        s_wifi_started = true;
+    }
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-
-    strlcpy(s_ssid, ssid, sizeof(s_ssid));
-    ESP_LOGI(TAG, "STA %s (pass %d chars)", ssid, (int)strlen(pass));
+    ESP_LOGI(TAG, "STA %s (pass %d chars, %d saved)", s_nets[s_net_cur].ssid,
+             (int)strlen(s_nets[s_net_cur].pass), s_net_n);
     EventBits_t bits = xEventGroupWaitBits(s_ev, WIFI_GOT_IP, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
     if (!(bits & WIFI_GOT_IP)) {
         ESP_LOGE(TAG, "no IP in %d ms (last reason %d)", timeout_ms, s_last_reason);
@@ -561,8 +675,101 @@ void wifi_sta_erase(void)
     if (nvs_open("wifi", NVS_READWRITE, &nvs) != ESP_OK) {
         return;
     }
-    nvs_erase_key(nvs, "ssid");
-    nvs_erase_key(nvs, "pass");
+    for (int slot = 0; slot < WIFI_SLOTS; slot++) {  /* the extra networks too */
+        char ks[8], kp[8];
+        slot_keys(slot, ks, kp);
+        nvs_erase_key(nvs, ks);
+        nvs_erase_key(nvs, kp);
+    }
     nvs_commit(nvs);
     nvs_close(nvs);
+    s_net_n = 0;
+}
+
+int wifi_saved_list(wifi_saved_t *out, int max)
+{
+    if (!out || max <= 0) {
+        return 0;
+    }
+    load_nets();
+    int n = 0;
+    for (int i = 0; i < s_net_n && n < max; i++, n++) {
+        strlcpy(out[n].ssid, s_nets[i].ssid, sizeof(out[n].ssid));
+        out[n].slot = s_nets[i].slot;
+        out[n].current = (i == s_net_cur) && s_ready;
+    }
+    return n;
+}
+
+esp_err_t wifi_saved_add(const char *ssid, const char *pass)
+{
+    if (!ssid || !ssid[0] || strlen(ssid) > 32 || (pass && strlen(pass) > 64)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    load_nets();
+    int slot = -1;
+    for (int i = 0; i < s_net_n; i++) {
+        if (!strcmp(s_nets[i].ssid, ssid)) {
+            slot = s_nets[i].slot;  /* known network: new password */
+        }
+    }
+    for (int cand = 0; slot < 0 && cand < WIFI_SLOTS; cand++) {
+        int used = 0;
+        for (int i = 0; i < s_net_n; i++) {
+            used |= s_nets[i].slot == cand;
+        }
+        if (!used) {
+            slot = cand;
+        }
+    }
+    if (slot < 0) {
+        return ESP_ERR_NO_MEM;
+    }
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("wifi", NVS_READWRITE, &nvs);
+    if (err != ESP_OK) {
+        return err;
+    }
+    char ks[8], kp[8];
+    slot_keys(slot, ks, kp);
+    nvs_set_str(nvs, ks, ssid);
+    nvs_set_str(nvs, kp, pass ? pass : "");
+    err = nvs_commit(nvs);
+    nvs_close(nvs);
+    load_nets();
+    return err;
+}
+
+esp_err_t wifi_saved_del(int slot)
+{
+    if (slot < 0 || slot >= WIFI_SLOTS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    load_nets();
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("wifi", NVS_READWRITE, &nvs);
+    if (err != ESP_OK) {
+        return err;
+    }
+    char ks[8], kp[8];
+    slot_keys(slot, ks, kp);
+    nvs_erase_key(nvs, ks);
+    nvs_erase_key(nvs, kp);
+    if (slot == 0) {
+        /* the main network went: the first extra one moves into its place */
+        for (int i = 0; i < s_net_n; i++) {
+            if (s_nets[i].slot > 0) {
+                nvs_set_str(nvs, "ssid", s_nets[i].ssid);
+                nvs_set_str(nvs, "pass", s_nets[i].pass);
+                slot_keys(s_nets[i].slot, ks, kp);
+                nvs_erase_key(nvs, ks);
+                nvs_erase_key(nvs, kp);
+                break;
+            }
+        }
+    }
+    err = nvs_commit(nvs);
+    nvs_close(nvs);
+    load_nets();
+    return err;
 }

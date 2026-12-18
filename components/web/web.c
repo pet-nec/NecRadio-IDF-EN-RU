@@ -35,7 +35,10 @@
 #include "weather.h"
 #include "mqttlink.h"
 #include "yamusic.h"
+#include "audius.h"
 #include "netupd.h"
+#include "mdns_lite.h"
+#include "nvs.h"
 #include "esp_ota_ops.h"
 #include "esp_app_format.h"
 
@@ -605,12 +608,12 @@ static esp_err_t handle_status(httpd_req_t *req)
              "\"weatherText\":\"%s\",\"mqtt\":\"n/a\","
              "\"mqttErr\":\"\",\"logo\":\"%s\",\"alarmOn\":%s,\"alarmH\":%d,\"alarmM\":%d,"
              "\"alarmOffOn\":%s,\"alarmOffH\":%d,\"alarmOffM\":%d,\"saver\":%s,\"fw\":\"%s\","
-             "\"crash\":\"%s\"}",
+             "\"sleep\":%d,\"crash\":\"%s\"}",
              name_esc,
              (player_is_playing() || bt_playing() || fm_is_on()) ? "true" : "false",
              player_volume(), player_buffer_percent(), tpos, tdur, tpm, ip, title_esc, artist_esc, codec, media_esc,
              player_source() == SRC_SD ? "sd" : (player_source() == SRC_DLNA ? "dlna" :
-             player_source() == SRC_YANDEX ? "yandex" :
+             player_source() == SRC_YANDEX ? "yandex" : player_source() == SRC_AUDIUS ? "audius" :
              (player_source() == SRC_FM ? "fm" : (player_source() == SRC_BT ? "bt" : "stream"))),
              KIT_FM ? "true" : "false", KIT_BT ? "true" : "false",
              bt_present() ? "true" : "false", bt_is_on() ? "true" : "false",
@@ -625,7 +628,7 @@ static esp_err_t handle_status(httpd_req_t *req)
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), weather_esc, logo_esc,
              st->alarm_on ? "true" : "false", st->alarm_h, st->alarm_m,
              st->alarm_off_on ? "true" : "false", st->alarm_off_h, st->alarm_off_m,
-             ui_screensaver_on() ? "true" : "false", FW_VERSION, crash_esc);
+             ui_screensaver_on() ? "true" : "false", FW_VERSION, ui_sleep_left_s(), crash_esc);
     esp_err_t e = send_text(req, "application/json; charset=utf-8", j);
     free(j);
     return e;
@@ -752,6 +755,11 @@ static esp_err_t handle_srcpower(httpd_req_t *req)
         if (on) {
             ui_enter_ya();
         }
+    } else if (strcmp(src, "audius") == 0) {
+        player_source_power(SRC_AUDIUS, on);
+        if (on) {
+            ui_enter_au();
+        }
     }
     ui_web_activity();
     ui_redraw();
@@ -806,6 +814,60 @@ static esp_err_t handle_ya(httpd_req_t *req)
             strcpy(j + n - 1, ",\"badToken\":true}");
         }
     }
+    esp_err_t e = send_text(req, "application/json", j);
+    free(j);
+    return e;
+}
+
+/* Audius tab: /api/au[?c=wave|fav|pp|stop|next|prev|restart|like][&g=<genre>][&q=<search>]
+ * [&i=<queue index>]; answers the state as JSON */
+static esp_err_t handle_au(httpd_req_t *req)
+{
+    char c[16];
+    char *q = malloc(100);
+    bool acted = false;
+    if (query_get(req, "g", c, sizeof(c))) {
+        au_set_genre(atoi(c));
+        acted = true;
+    } else if (q && query_get(req, "q", q, 100)) {
+        au_search(q);
+        acted = true;
+    } else if (query_get(req, "i", c, sizeof(c))) {
+        au_play_at(atoi(c));
+        acted = true;
+    } else if (query_get(req, "c", c, sizeof(c))) {
+        acted = true;
+        if (!strcmp(c, "wave")) {
+            au_wave();
+        } else if (!strcmp(c, "fav")) {
+            au_favs();
+        } else if (!strcmp(c, "pp")) {
+            au_pp();
+        } else if (!strcmp(c, "stop")) {
+            au_stop();
+        } else if (!strcmp(c, "next")) {
+            au_next();
+        } else if (!strcmp(c, "prev")) {
+            au_prev();
+        } else if (!strcmp(c, "restart")) {
+            au_restart();
+        } else if (!strcmp(c, "like")) {
+            au_like();
+        } else {
+            acted = false;
+        }
+    }
+    free(q);
+    if (acted) {
+        ui_web_activity();
+        ui_redraw();
+    }
+    const size_t cap = 8192;
+    char *j = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!j) {
+        return httpd_resp_send_500(req);
+    }
+    au_status_json(j, cap);
     esp_err_t e = send_text(req, "application/json", j);
     free(j);
     return e;
@@ -1033,6 +1095,269 @@ static esp_err_t handle_importstations(httpd_req_t *req)
     return send_text(req, "text/plain", out);
 }
 
+/* /api/sleep?min=N: sleep timer (0 = off); without min only the state */
+static esp_err_t handle_sleep(httpd_req_t *req)
+{
+    char v[8];
+    if (query_get(req, "min", v, sizeof(v)) && v[0]) {
+        ui_sleep_set(clampi(atoi(v), 0, 720));
+    }
+    char j[32];
+    snprintf(j, sizeof(j), "{\"left\":%d}", ui_sleep_left_s());
+    return send_text(req, "application/json", j);
+}
+
+/* ---- saved Wi-Fi networks ---- */
+static esp_err_t handle_wifilist(httpd_req_t *req)
+{
+    wifi_saved_t w[5];
+    int n = wifi_saved_list(w, 5);
+    char j[512];
+    int k = snprintf(j, sizeof(j), "[");
+    for (int i = 0; i < n && k < (int)sizeof(j) - 100; i++) {
+        char esc[80];
+        json_esc(w[i].ssid, esc, sizeof(esc));
+        k += snprintf(j + k, sizeof(j) - k, "%s{\"slot\":%d,\"ssid\":\"%s\",\"cur\":%s}", i ? "," : "",
+                      w[i].slot, esc, w[i].current ? "true" : "false");
+    }
+    snprintf(j + k, sizeof(j) - k, "]");
+    return send_text(req, "application/json; charset=utf-8", j);
+}
+
+static esp_err_t handle_wifiadd(httpd_req_t *req)
+{
+    char ssid[33], pass[65];
+    if (!query_get(req, "ssid", ssid, sizeof(ssid)) || !ssid[0]) {
+        set_status(req, "400 Bad Request");
+        return send_text(req, "text/plain", TR("Нет имени сети", "no SSID"));
+    }
+    if (!query_get(req, "pass", pass, sizeof(pass))) {
+        pass[0] = 0;
+    }
+    esp_err_t e = wifi_saved_add(ssid, pass);
+    if (e == ESP_ERR_NO_MEM) {
+        set_status(req, "400 Bad Request");
+        return send_text(req, "text/plain", TR("Уже 5 сетей: удалите одну", "5 networks saved: delete one"));
+    }
+    if (e != ESP_OK) {
+        set_status(req, "500 Internal Server Error");
+        return send_text(req, "text/plain", esp_err_to_name(e));
+    }
+    return send_ok(req);
+}
+
+static esp_err_t handle_wifidel(httpd_req_t *req)
+{
+    esp_err_t e = wifi_saved_del(query_int(req, "slot", -1));
+    if (e != ESP_OK) {
+        set_status(req, "400 Bad Request");
+        return send_text(req, "text/plain", esp_err_to_name(e));
+    }
+    return send_ok(req);
+}
+
+/* ---- settings backup: every NVS namespace of the radio + the station list ----
+ * Text file: "NECRADIO-BACKUP 1", then "N <ns> <key> <type> <value>" lines (numbers in
+ * decimal, strings and blobs in hex), then "STATIONS" and the station list as exported.
+ * The flasher's board/pin record ("kit") and system namespaces are left out: a backup
+ * from one board can be restored on another one. */
+static bool backup_ns_ok(const char *ns)
+{
+    return strcmp(ns, "kit") != 0 && strncmp(ns, "nvs.", 4) != 0 && strcmp(ns, "phy") != 0 &&
+           strcmp(ns, "otadata") != 0;
+}
+
+static int hex_put(char *out, int cap, const uint8_t *p, size_t n)
+{
+    static const char hx[] = "0123456789abcdef";
+    int k = 0;
+    for (size_t i = 0; i < n && k + 2 < cap; i++) {
+        out[k++] = hx[p[i] >> 4];
+        out[k++] = hx[p[i] & 15];
+    }
+    out[k] = 0;
+    return k;
+}
+
+static esp_err_t handle_backup(httpd_req_t *req)
+{
+    const int cap = 96 * 1024;
+    char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *val = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf || !val) {
+        free(buf);
+        free(val);
+        set_status(req, "500 Internal Server Error");
+        return send_text(req, "text/plain", TR("Нет памяти", "no mem"));
+    }
+    int k = snprintf(buf, cap, "NECRADIO-BACKUP 1\n# fw %s\n", FW_VERSION);
+    nvs_iterator_t it = NULL;
+    esp_err_t e = nvs_entry_find(NVS_DEFAULT_PART_NAME, NULL, NVS_TYPE_ANY, &it);
+    while (e == ESP_OK && it && k < cap - 9000) {
+        nvs_entry_info_t info;
+        nvs_entry_info(it, &info);
+        if (backup_ns_ok(info.namespace_name)) {
+            nvs_handle_t h;
+            if (nvs_open(info.namespace_name, NVS_READONLY, &h) == ESP_OK) {
+                char line[96];
+                int ok = 1;
+                const char *t = NULL;
+                long long num = 0;
+                size_t n = 4096;
+                switch (info.type) {
+                case NVS_TYPE_U8: { uint8_t x; ok = nvs_get_u8(h, info.key, &x) == ESP_OK; num = x; t = "u8"; break; }
+                case NVS_TYPE_I8: { int8_t x; ok = nvs_get_i8(h, info.key, &x) == ESP_OK; num = x; t = "i8"; break; }
+                case NVS_TYPE_U16: { uint16_t x; ok = nvs_get_u16(h, info.key, &x) == ESP_OK; num = x; t = "u16"; break; }
+                case NVS_TYPE_I16: { int16_t x; ok = nvs_get_i16(h, info.key, &x) == ESP_OK; num = x; t = "i16"; break; }
+                case NVS_TYPE_U32: { uint32_t x; ok = nvs_get_u32(h, info.key, &x) == ESP_OK; num = x; t = "u32"; break; }
+                case NVS_TYPE_I32: { int32_t x; ok = nvs_get_i32(h, info.key, &x) == ESP_OK; num = x; t = "i32"; break; }
+                case NVS_TYPE_U64: { uint64_t x; ok = nvs_get_u64(h, info.key, &x) == ESP_OK; num = (long long)x; t = "u64"; break; }
+                case NVS_TYPE_I64: { int64_t x; ok = nvs_get_i64(h, info.key, &x) == ESP_OK; num = x; t = "i64"; break; }
+                case NVS_TYPE_STR: ok = nvs_get_str(h, info.key, (char *)val, &n) == ESP_OK; t = "str"; if (ok && n) n--; break;
+                case NVS_TYPE_BLOB: ok = nvs_get_blob(h, info.key, val, &n) == ESP_OK; t = "blob"; break;
+                default: ok = 0; break;
+                }
+                if (ok && t) {
+                    snprintf(line, sizeof(line), "N %s %s %s ", info.namespace_name, info.key, t);
+                    k += snprintf(buf + k, cap - k, "%s", line);
+                    if (!strcmp(t, "str") || !strcmp(t, "blob")) {
+                        k += hex_put(buf + k, cap - k, val, n);
+                        k += snprintf(buf + k, cap - k, "\n");
+                    } else {
+                        k += snprintf(buf + k, cap - k, "%lld\n", num);
+                    }
+                }
+                nvs_close(h);
+            }
+        }
+        e = nvs_entry_next(&it);
+    }
+    nvs_release_iterator(it);
+    free(val);
+    k += snprintf(buf + k, cap - k, "STATIONS\n");
+    if (k < cap - 1024) {
+        int sn = stations_export_text(buf + k, cap - k - 1);
+        if (sn > 0) {
+            k += sn;
+        }
+    }
+    esp_err_t r = send_sized(req, "text/plain; charset=utf-8",
+                             "Content-Disposition: attachment; filename=\"necradio-backup.txt\"\r\n"
+                             "Cache-Control: no-store\r\n",
+                             buf, (size_t)k);
+    free(buf);
+    return r;
+}
+
+static int hex_val(int c)
+{
+    return (c >= '0' && c <= '9') ? c - '0' : ((c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1);
+}
+
+static esp_err_t handle_restore(httpd_req_t *req)
+{
+    int len = req->content_len;
+    if (len <= 20 || len > 96 * 1024) {
+        set_status(req, "400 Bad Request");
+        return send_text(req, "text/plain", TR("Неверный размер", "bad size"));
+    }
+    char *buf = heap_caps_malloc((size_t)len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *val = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf || !val) {
+        free(buf);
+        free(val);
+        set_status(req, "500 Internal Server Error");
+        return send_text(req, "text/plain", TR("Нет памяти", "no mem"));
+    }
+    int got = 0;
+    while (got < len) {
+        int r = httpd_req_recv(req, buf + got, (size_t)(len - got));
+        if (r <= 0) {
+            free(buf);
+            free(val);
+            set_status(req, "400 Bad Request");
+            return send_text(req, "text/plain", TR("Файл не полностью", "short"));
+        }
+        got += r;
+    }
+    buf[got] = 0;
+    if (strncmp(buf, "NECRADIO-BACKUP 1", 17) != 0) {
+        free(buf);
+        free(val);
+        set_status(req, "400 Bad Request");
+        return send_text(req, "text/plain", TR("Это не файл копии NecRadio", "not a NecRadio backup"));
+    }
+    int keys = 0;
+    char *stations = NULL;
+    char *line = buf;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) {
+            *nl = 0;
+        }
+        size_t ll = strlen(line);
+        if (ll && line[ll - 1] == '\r') {
+            line[ll - 1] = 0;
+        }
+        if (!strcmp(line, "STATIONS")) {
+            stations = nl ? nl + 1 : NULL;
+            break;
+        }
+        char ns[16], key[16], type[8];
+        int pos = 0;
+        if (sscanf(line, "N %15s %15s %7s %n", ns, key, type, &pos) == 3 && pos > 0 && backup_ns_ok(ns)) {
+            const char *v = line + pos;
+            nvs_handle_t h;
+            if (nvs_open(ns, NVS_READWRITE, &h) == ESP_OK) {
+                esp_err_t e = ESP_FAIL;
+                long long num = strtoll(v, NULL, 10);
+                if (!strcmp(type, "u8")) e = nvs_set_u8(h, key, (uint8_t)num);
+                else if (!strcmp(type, "i8")) e = nvs_set_i8(h, key, (int8_t)num);
+                else if (!strcmp(type, "u16")) e = nvs_set_u16(h, key, (uint16_t)num);
+                else if (!strcmp(type, "i16")) e = nvs_set_i16(h, key, (int16_t)num);
+                else if (!strcmp(type, "u32")) e = nvs_set_u32(h, key, (uint32_t)strtoull(v, NULL, 10));
+                else if (!strcmp(type, "i32")) e = nvs_set_i32(h, key, (int32_t)num);
+                else if (!strcmp(type, "u64")) e = nvs_set_u64(h, key, (uint64_t)strtoull(v, NULL, 10));
+                else if (!strcmp(type, "i64")) e = nvs_set_i64(h, key, (int64_t)num);
+                else if (!strcmp(type, "str") || !strcmp(type, "blob")) {
+                    size_t n = 0;
+                    for (const char *c = v; c[0] && c[1] && n < 4095; c += 2) {
+                        int hi = hex_val(c[0]), lo = hex_val(c[1]);
+                        if (hi < 0 || lo < 0) {
+                            break;
+                        }
+                        val[n++] = (uint8_t)(hi << 4 | lo);
+                    }
+                    if (!strcmp(type, "str")) {
+                        val[n] = 0;
+                        e = nvs_set_str(h, key, (const char *)val);
+                    } else {
+                        e = nvs_set_blob(h, key, val, n);
+                    }
+                }
+                if (e == ESP_OK) {
+                    keys++;
+                }
+                nvs_commit(h);
+                nvs_close(h);
+            }
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    int st = 0;
+    if (stations && *stations) {
+        st = stations_import_text(stations, strlen(stations));
+    }
+    free(buf);
+    free(val);
+    char out[96];
+    snprintf(out, sizeof(out), TR("Восстановлено: настроек %d, станций %d. Перезагрузка...",
+                                  "Restored: %d settings, %d stations. Rebooting..."), keys, st > 0 ? st : 0);
+    send_text(req, "text/plain; charset=utf-8", out);
+    schedule_restart(1500);  /* every module reads its settings again */
+    return ESP_OK;
+}
+
 static esp_err_t handle_savepreset(httpd_req_t *req)
 {
     if (!stations_save_as_preset()) {
@@ -1089,13 +1414,14 @@ static esp_err_t handle_settings(httpd_req_t *req)
 #else
     const char *i2s_ext_avail = "false";
 #endif
-    char j[1400];
+    char j[1600];  /* the autoplay URL alone can take 400 */
     snprintf(j, sizeof(j),
              "{\"autoplay\":%s,\"autoplayStation\":%d,\"autoplaySrc\":%d,\"autoplayUrl\":\"%s\","
              "\"bootHello\":%s,\"hourChime\":%s,\"i2sExtAvail\":%s,\"i2sExt\":%s,"
              "\"touchUi\":%s,\"touchRot\":%d,\"dispRot180\":%s,\"touchMx\":%s,\"encSwap\":%s,"
              "\"screensaver\":%s,\"saverClock\":%d,\"saverWx\":%d,\"scrollWx\":%s,\"scrollTrack\":%s,\"fmVu\":%s,"
-             "\"brightness\":%d,\"bass\":%d,\"mid\":%d,\"treble\":%d,\"fw\":\"%s\"}",
+             "\"brightness\":%d,\"bass\":%d,\"mid\":%d,\"treble\":%d,\"loudness\":%s,"
+             "\"agc\":%s,\"bal\":%d,\"soft\":%s,\"sdMode\":%d,\"fw\":\"%s\"}",
              s->autoplay ? "true" : "false", s->autoplay_st, s->autoplay_src, url_esc,
              s->boot_hello ? "true" : "false", s->hour_chime ? "true" : "false",
              i2s_ext_avail, s->i2s_ext ? "true" : "false", s->touch_ui ? "true" : "false",
@@ -1104,7 +1430,8 @@ static esp_err_t handle_settings(httpd_req_t *req)
              s->screensaver ? "true" : "false", s->saver_clock_s, s->saver_wx_s,
              s->scroll_wx ? "true" : "false",
              s->scroll_track ? "true" : "false", s->fm_vu ? "true" : "false", s->brightness, s->bass, s->mid, s->treble,
-             FW_VERSION);
+             s->loudness ? "true" : "false", s->agc ? "true" : "false", s->balance,
+             s->soft_start ? "true" : "false", s->sd_mode, FW_VERSION);
     return send_text(req, "application/json", j);
 }
 
@@ -1112,6 +1439,10 @@ static esp_err_t handle_savesettings(httpd_req_t *req)
 {
     settings_t *s = settings_get();
     char tmp[384];
+    if (query_get(req, "sdMode", tmp, sizeof(tmp)) && tmp[0]) {
+        s->sd_mode = clampi(atoi(tmp), SD_MODE_LOOP, SD_MODE_NEXT_DIR);
+        sd_set_play_mode(s->sd_mode);
+    }
     if (query_get(req, "autoplay", tmp, sizeof(tmp))) {
         s->autoplay = atoi(tmp) == 1;
     }
@@ -1129,6 +1460,8 @@ static esp_err_t handle_savesettings(httpd_req_t *req)
             }
         } else if (strcmp(tmp, "yandex") == 0) {
             s->autoplay_src = SRC_YANDEX;
+        } else if (strcmp(tmp, "audius") == 0) {
+            s->autoplay_src = SRC_AUDIUS;
         } else if (strcmp(tmp, "dlna") == 0) {
             s->autoplay_src = SRC_DLNA;
             if (player_source() == SRC_DLNA && player_last_url()[0]) {
@@ -1221,6 +1554,26 @@ static esp_err_t handle_tone(httpd_req_t *req)
     if (s->treble < -12) s->treble = -12;
     if (s->treble > 6) s->treble = 6;
     player_set_tone(s->bass, s->mid, s->treble);
+    int loud = query_int(req, "loud", -1);  /* optional: 0/1 = loudness off/on */
+    if (loud == 0 || loud == 1) {
+        s->loudness = loud == 1;
+        player_set_loudness(s->loudness);
+    }
+    int agc = query_int(req, "agc", -1);  /* optional: auto volume off/on */
+    if (agc == 0 || agc == 1) {
+        s->agc = agc == 1;
+        player_set_agc(s->agc);
+    }
+    int soft = query_int(req, "soft", -1);  /* optional: soft start off/on */
+    if (soft == 0 || soft == 1) {
+        s->soft_start = soft == 1;
+        player_set_soft_start(s->soft_start);
+    }
+    char bal[8];
+    if (query_get(req, "bal", bal, sizeof(bal)) && bal[0]) {  /* optional: -10..10 */
+        s->balance = clampi(atoi(bal), -10, 10);
+        player_set_balance(s->balance);
+    }
     settings_save();
     return send_ok(req);
 }
@@ -2854,6 +3207,12 @@ static const httpd_uri_t k_uris[] = {
     {.uri = "/importstations", .method = HTTP_POST, .handler = handle_importstations},
     {.uri = "/wifisave", .method = HTTP_GET, .handler = handle_wifisave},
     {.uri = "/wifireset", .method = HTTP_GET, .handler = handle_wifireset},
+    {.uri = "/api/wifilist", .method = HTTP_GET, .handler = handle_wifilist},
+    {.uri = "/api/wifiadd", .method = HTTP_GET, .handler = handle_wifiadd},
+    {.uri = "/api/wifidel", .method = HTTP_GET, .handler = handle_wifidel},
+    {.uri = "/api/sleep", .method = HTTP_GET, .handler = handle_sleep},
+    {.uri = "/api/backup", .method = HTTP_GET, .handler = handle_backup},
+    {.uri = "/api/restore", .method = HTTP_POST, .handler = handle_restore},
     {.uri = "/api/settings", .method = HTTP_GET, .handler = handle_settings},
     {.uri = "/api/savesettings", .method = HTTP_GET, .handler = handle_savesettings},
     {.uri = "/api/brightness", .method = HTTP_GET, .handler = handle_brightness},
@@ -2864,6 +3223,7 @@ static const httpd_uri_t k_uris[] = {
     {.uri = "/api/clock", .method = HTTP_GET, .handler = handle_clock},
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
     {.uri = "/api/ya", .method = HTTP_GET, .handler = handle_ya},
+    {.uri = "/api/au", .method = HTTP_GET, .handler = handle_au},
     {.uri = "/api/touchcal", .method = HTTP_GET, .handler = handle_touchcal},
     {.uri = "/api/tzlist", .method = HTTP_GET, .handler = handle_tzlist},
     {.uri = "/api/tzset", .method = HTTP_GET, .handler = handle_tzset},
@@ -3058,6 +3418,7 @@ esp_err_t web_start(bool setup_mode)
         captive_start();  /* phones: "sign in to network" opens the setup page */
     } else {
         netupd_start();
+        mdns_lite_start();  /* http://necradio.local/ */
         if (dlna_renderer_start(s_httpd) != ESP_OK) {
             ESP_LOGW(TAG, "DLNA renderer not started");
         }

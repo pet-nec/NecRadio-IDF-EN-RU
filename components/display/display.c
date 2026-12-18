@@ -812,16 +812,25 @@ static int degree_width(int scale)
     return (r + scale) * 2 + scale;
 }
 
-static void weather_icon(int cx, int cy, int code, int scale)
+/* Lowest point of weather_icon_r() below cy for any code (rain drops / lightning). */
+#define WX_ICON_PX(r, px) ((r) < 8 ? (px) * (r) / 8 : (px))
+#define WX_ICON_BOTTOM(r) ((r) + WX_ICON_PX(r, 12))
+
+/* Weather icon by cloud radius. The rays / drops keep their pixel size from r = 8 up
+ * and shrink with the icon below it. */
+static void weather_icon_r(int cx, int cy, int code, int r)
 {
-    int r = 8 * scale;
+    if (r < 3) {
+        r = 3;
+    }
+#define D(px) WX_ICON_PX(r, px)
     if (code == 0) {
         fill_circle(cx, cy, r, 0xFEA0);
         for (int i = 0; i < 8; i++) {
             static const int8_t vx[8] = {1, 1, 0, -1, -1, -1, 0, 1};
             static const int8_t vy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-            draw_line(cx + vx[i] * (r + 3), cy + vy[i] * (r + 3),
-                      cx + vx[i] * (r + 8), cy + vy[i] * (r + 8), 0xFEA0);
+            draw_line(cx + vx[i] * (r + D(3)), cy + vy[i] * (r + D(3)),
+                      cx + vx[i] * (r + D(8)), cy + vy[i] * (r + D(8)), 0xFEA0);
         }
         return;
     }
@@ -832,16 +841,22 @@ static void weather_icon(int cx, int cy, int code, int scale)
     fill_circle(cx + r, cy, r, cloud);
     display_fill_rect(cx - r, cy, r * 2, r + 2, cloud);
     if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
-        for (int i = -1; i <= 1; i++) draw_line(cx + i * r, cy + r + 3, cx + i * r - 4, cy + r + 12, 0x5D1C);
+        for (int i = -1; i <= 1; i++) draw_line(cx + i * r, cy + r + D(3), cx + i * r - D(4), cy + r + D(12), 0x5D1C);
     } else if ((code >= 71 && code <= 77) || (code >= 85 && code <= 86)) {
-        for (int i = -1; i <= 1; i++) fill_circle(cx + i * r, cy + r + 8, 2, COL_TEXT);
+        for (int i = -1; i <= 1; i++) fill_circle(cx + i * r, cy + r + D(8), r < 8 ? 1 : 2, COL_TEXT);
     } else if (code >= 95) {
-        draw_line(cx + 4, cy + r, cx - 3, cy + r + 12, 0xFFE0);
-        draw_line(cx - 3, cy + r + 12, cx + 5, cy + r + 9, 0xFFE0);
+        draw_line(cx + D(4), cy + r, cx - D(3), cy + r + D(12), 0xFFE0);
+        draw_line(cx - D(3), cy + r + D(12), cx + D(5), cy + r + D(9), 0xFFE0);
     } else if (code == 45 || code == 48) {
-        draw_line(cx - r * 2, cy + r + 5, cx + r * 2, cy + r + 5, 0xC618);
-        draw_line(cx - r, cy + r + 10, cx + r * 2, cy + r + 10, 0x8410);
+        draw_line(cx - r * 2, cy + r + D(5), cx + r * 2, cy + r + D(5), 0xC618);
+        draw_line(cx - r, cy + r + D(10), cx + r * 2, cy + r + D(10), 0x8410);
     }
+#undef D
+}
+
+static void weather_icon(int cx, int cy, int code, int scale)
+{
+    weather_icon_r(cx, cy, code, 8 * scale);
 }
 
 void display_blit(int x, int y, int w, int h, const uint16_t *pix)
@@ -1288,6 +1303,39 @@ static void ya_logo(int x, int y)
     ya_logo_draw(k_ya_logo, YA_LOGO_N, x, y);
 }
 
+/* Audius sign: a purple triangle ring, n x n at (x, y) */
+#define AU_LOGO_COL 0xC87C
+static void au_logo_draw(int x, int y, int n)
+{
+    if (!s_fb || n < 6) {
+        return;
+    }
+    const int t = n / 6 > 2 ? n / 6 : 2; /* ring thickness */
+    const int top = n / 10;
+    const int h = n - 2 * top;
+    for (int j = 0; j < h; j++) {
+        int py = y + top + j;
+        if (py < 0 || py >= s_h) {
+            continue;
+        }
+        int half = (j * n / 2) / (h - 1);
+        int ih = -1; /* inner hole half width on this row */
+        int jj = j - 2 * t;
+        if (jj >= 0 && j < h - t) {
+            ih = (jj * n / 2) / (h - 1) - t / 2;
+        }
+        for (int i = -half; i <= half; i++) {
+            if (ih >= 0 && i > -ih && i < ih) {
+                continue;
+            }
+            int px = x + n / 2 + i;
+            if (px >= 0 && px < s_w) {
+                s_fb[(size_t)py * (size_t)s_w + (size_t)px] = AU_LOGO_COL;
+            }
+        }
+    }
+}
+
 /* Yandex Music sign, 44x44, 4-bit alpha, two pixels per byte (high nibble first) */
 #define YA_LOGO_BIG_N 44
 static const uint8_t k_ya_logo_big[968] = {
@@ -1356,6 +1404,12 @@ static const uint8_t k_ya_logo_big[968] = {
 
 static void paint_station_logo(void)
 {
+    if (s_ya_main == 2) {
+        restore_rows(LOGO_Y, LOGO_HEIGHT, LOGO_X, LOGO_X + LOGO_WIDTH);
+        au_logo_draw(LOGO_X + (LOGO_WIDTH - YA_LOGO_BIG_N) / 2, LOGO_Y + (LOGO_HEIGHT - YA_LOGO_BIG_N) / 2,
+                     YA_LOGO_BIG_N);
+        return;
+    }
     if (s_ya_main) {
         /* the sign is blended: clean the box first so repeated paints do not thicken it */
         restore_rows(LOGO_Y, LOGO_HEIGHT, LOGO_X, LOGO_X + LOGO_WIDTH);
@@ -1569,27 +1623,52 @@ static void paint_header_buffer(int show, int percent)
     display_draw_utf8(barx + bufw + 2, base, COL_TEXT, pct);
 }
 
-static int s_vu_lvl_l;
-static int s_vu_lvl_r;
+/* VU scale in dB re a full-scale sine (player_vu_take gives sine-calibrated RMS).
+ * The old sqrt(amplitude) scale put 0 dBFS at 90 % and -3 dBFS already in the red,
+ * so loud radio sat pinned near the top. */
+#define VU_DB_FLOOR (-42.0f)    /* bottom of the bar */
+#define VU_DB_YELLOW (-12.0f)
+#define VU_DB_RED (-4.0f)
+#define VU_RELEASE_DB_S 24.0f   /* fall speed: top to floor in ~1.75 s; rise is instant */
+#define VU_PEAK_HOLD_MS 1200
+
+static float s_vu_db_l = VU_DB_FLOOR;
+static float s_vu_db_r = VU_DB_FLOOR;
+static TickType_t s_vu_at;
 static int s_vu_peak_l;
 static int s_vu_peak_r;
 static TickType_t s_vu_peak_at_l;
 static TickType_t s_vu_peak_at_r;
 
-static int vu_height(int level)
+static float vu_db(int level)
 {
-    if (level < 0) {
-        level = 0;
+    if (level <= 0) {
+        return VU_DB_FLOOR;
     }
-    if (level > 32767) {
-        level = 32767;
+    float db = 20.0f * log10f((float)level / 32767.0f);
+    if (db < VU_DB_FLOOR) {
+        db = VU_DB_FLOOR;
     }
-    float norm = sqrtf((float)level / 32767.0f) * 0.9f;
-    if (norm > 1.0f) {
-        norm = 1.0f;
+    if (db > 0.0f) {
+        db = 0.0f;
     }
+    return db;
+}
+
+/* instant attack, linear-in-dB release */
+static float vu_ballistics(float prev, float now_db, float dt_s)
+{
+    float fall = prev - VU_RELEASE_DB_S * dt_s;
+    if (fall < VU_DB_FLOOR) {
+        fall = VU_DB_FLOOR;
+    }
+    return now_db > fall ? now_db : fall;
+}
+
+static int vu_height(float db)
+{
     int maxh = vu_bar_h();
-    int h = (int)(norm * (float)maxh);
+    int h = (int)lrintf((db - VU_DB_FLOOR) / -VU_DB_FLOOR * (float)maxh);
     if (h < 0) {
         h = 0;
     }
@@ -1599,19 +1678,26 @@ static int vu_height(int level)
     return h;
 }
 
-static void vu_peak(int h, int *peak, TickType_t *at)
+static void vu_peak(int h, int *peak, TickType_t *at, float dt_s)
 {
     TickType_t now = xTaskGetTickCount();
     if (h >= *peak) {
         *peak = h;
         *at = now;
-    } else if (now - *at > pdMS_TO_TICKS(250)) {
-        *peak -= 3;
-        if (*peak < 0) {
-            *peak = 0;
+    } else if (now - *at > pdMS_TO_TICKS(VU_PEAK_HOLD_MS)) {
+        /* after the hold, the marker falls at the bar's release speed */
+        int step = (int)lrintf(VU_RELEASE_DB_S * dt_s / -VU_DB_FLOOR * (float)vu_bar_h());
+        *peak -= step > 0 ? step : 1;
+        if (*peak < h) {
+            *peak = h;
         }
-        *at = now;
     }
+}
+
+static uint16_t vu_color(int y_from_bottom, int vh)
+{
+    float db = VU_DB_FLOOR + (float)y_from_bottom / (float)vh * -VU_DB_FLOOR;
+    return db < VU_DB_YELLOW ? 0x37E0 : (db < VU_DB_RED ? COL_ACCENT : 0xF800);
 }
 
 static void paint_vu_bar(int x, int h, int peak)
@@ -1623,16 +1709,12 @@ static void paint_vu_bar(int x, int h, int peak)
     int full = h / seg_h;
     for (int s = 0; s < full; s++) {
         int y = y0 + vh - (s + 1) * seg_h;
-        float ratio = (float)(s * seg_h) / (float)vh;
-        uint16_t color = ratio < 0.5f ? 0x37E0 : (ratio < 0.75f ? COL_ACCENT : 0xF800);
-        display_fill_rect(x, y, VU_W, seg_h, color);
+        display_fill_rect(x, y, VU_W, seg_h, vu_color(s * seg_h, vh));
     }
     int rem = h % seg_h;
     if (rem > 0) {
         int y = y0 + vh - full * seg_h - rem;
-        float ratio = (float)(full * seg_h) / (float)vh;
-        uint16_t color = ratio < 0.5f ? 0x37E0 : (ratio < 0.75f ? COL_ACCENT : 0xF800);
-        display_fill_rect(x, y, VU_W, rem, color);
+        display_fill_rect(x, y, VU_W, rem, vu_color(full * seg_h, vh));
     }
     if (peak > 0 && peak <= vh) {
         int py = y0 + vh - peak;
@@ -1651,21 +1733,26 @@ static void paint_vu(int left, int right, int playing)
 {
     if (s_vu_off) {
         /* FM with the VU switched off in the web settings: no bars, start from zero later */
-        s_vu_lvl_l = s_vu_lvl_r = 0;
+        s_vu_db_l = s_vu_db_r = VU_DB_FLOOR;
         s_vu_peak_l = s_vu_peak_r = 0;
         return;
     }
-    if (!playing) {
-        s_vu_lvl_l = (s_vu_lvl_l * 3) / 4;
-        s_vu_lvl_r = (s_vu_lvl_r * 3) / 4;
-    } else {
-        s_vu_lvl_l = left;
-        s_vu_lvl_r = right;
+    /* time-based release: paint_vu also runs from full redraws, not only the 100 ms tick */
+    TickType_t now = xTaskGetTickCount();
+    float dt = s_vu_at ? (float)(now - s_vu_at) * (float)portTICK_PERIOD_MS / 1000.0f : 1.0f;
+    if (dt > 1.0f) {
+        dt = 1.0f;
     }
-    int h_l = vu_height(s_vu_lvl_l);
-    int h_r = vu_height(s_vu_lvl_r);
-    vu_peak(h_l, &s_vu_peak_l, &s_vu_peak_at_l);
-    vu_peak(h_r, &s_vu_peak_r, &s_vu_peak_at_r);
+    s_vu_at = now;
+    if (!playing) {
+        left = right = 0;  /* falls at the release speed */
+    }
+    s_vu_db_l = vu_ballistics(s_vu_db_l, vu_db(left), dt);
+    s_vu_db_r = vu_ballistics(s_vu_db_r, vu_db(right), dt);
+    int h_l = vu_height(s_vu_db_l);
+    int h_r = vu_height(s_vu_db_r);
+    vu_peak(h_l, &s_vu_peak_l, &s_vu_peak_at_l, dt);
+    vu_peak(h_r, &s_vu_peak_r, &s_vu_peak_at_r, dt);
     paint_vu_bar(vu_bar_xl(), h_l, s_vu_peak_l);
     paint_vu_bar(vu_bar_xr(), h_r, s_vu_peak_r);
     int ly = vu_bar_y() - 2;
@@ -1757,6 +1844,11 @@ static TickType_t s_track_tick;
  * stays readable without pinning the Wi-Fi core on a full redraw. */
 #define TRACK_PX_PER_S 20
 
+/* Track line: faux bold (2 px strokes) with 2 px extra between letters, so the
+ * doubled strokes do not run into each other. */
+#define TRACK_BOLD 1
+#define TRACK_SPACING 2
+
 static int track_set(const char *text)
 {
     if (!text) {
@@ -1767,7 +1859,7 @@ static int track_set(const char *text)
     }
     strlcpy(s_track, text, sizeof(s_track));
     display_utf8_trim_tail(s_track);
-    s_track_w = s_track[0] ? display_utf8_width(s_track) : 0;
+    s_track_w = s_track[0] ? display_utf8_width_bold(s_track, TRACK_BOLD, TRACK_SPACING) : 0;
     s_track_x = s_tk_x + track_w();
     s_track_acc = 0;
     s_track_tick = xTaskGetTickCount();
@@ -1838,7 +1930,7 @@ static void track_paint(void)
             tx = x;
         }
     }
-    display_draw_utf8(tx, y + 15, COL_SCROLL, s_track);
+    display_draw_utf8_bold(tx, y + 15, COL_SCROLL, s_track, TRACK_BOLD, TRACK_SPACING);
     s_clip = 0;
 }
 
@@ -2087,39 +2179,37 @@ void display_draw_main(const display_main_info_t *info)
              (int)(info->weather_temp + (info->weather_temp >= 0 ? 0.5f : -0.5f)));
     /* temperature in the bitrate colour (blue), grey while there is no data yet */
     uint16_t wcol = info->weather_fetched ? COL_MEDIA_RATE : COL_MUTED;
-    int wsc = (TFT_H < 280) ? 1 : 2;
-    int wr = 8 * wsc;
-    int wicon_x = 8 + wr;
-    int wicon_y = TRACK_WX_Y + TRACK_H + wr + 6;
-    if (TFT_W == 480 && TFT_H == 320) {
-        /* JC3248: the cloud reaches 2 radii left/right of its centre; at x = 8 + r its left
-         * part was off screen. Left edge now at x 8 (same margin as the track line), the
-         * ~50 px tall icon centred in the gap between the track line (y 94) and the clock
-         * digits (~y 152). */
-        wicon_x = 2 * wr + 8;
-        wicon_y += 14;
-    }
-    weather_icon(wicon_x, wicon_y, info->weather_fetched ? info->weather_code : 3, wsc);
-    /* temperature centred under the cloud, below the lowest part of any icon: rain drops
-     * (and lightning) reach cy + r + 12, so the text starts 3 px under that for every code */
-    int wtw = display_utf8_width_ex(wt, wsc);
-    int wdw = degree_width(wsc);
-    int wcw = display_utf8_width_ex("C", wsc);
+    /* Cloud + temperature about the size of the codec / bitrate block on the right:
+     * the cloud top level with that block (5 px under the track line), its left edge
+     * 8 px from the screen edge like the track line, the temperature in the bitrate
+     * line size. */
+    const int big = (TFT_H >= 280);
+    int wr = big ? 9 : 7;                           /* cloud radius (was 8 / 6, ~+10%) */
+    /* temperature text size, +10% over the bitrate line size */
+    int wpct = ((big ? MEDIA_RATE_PCT(MEDIA_PCT) : 100) * 110 + 50) / 100;
+    int wicon_x = 8 + 2 * wr;                       /* cloud reaches 2 r left of centre */
+    int wicon_y = TRACK_Y + TRACK_H + MEDIA_GAP + 2 * wr; /* and 2 r above it */
+    weather_icon_r(wicon_x, wicon_y, info->weather_fetched ? info->weather_code : 3, wr);
+    /* temperature centred under the cloud, 4 px below the lowest part of any icon
+     * (rain drops / lightning) */
+    int wtw = display_utf8_width_pct(wt, wpct);
+    int wdw = degree_width(1);
+    int wcw = display_utf8_width_pct("C", wpct);
     int wall = wtw + wdw + wcw;
     int wtx = wicon_x - wall / 2;
     if (wtx < 4) {
         wtx = 4;
     }
-    int wtop = wicon_y + wr + 12 + 3 + 5;  /* +5: a little more air under the cloud */
-    int wty = wtop + 12 * wsc;  /* baseline: font ascent 12 px per scale step */
-    display_draw_utf8_ex(wtx, wty, wcol, wt, wsc);
-    draw_degree(wtx + wtw, wty, wcol, wsc);
-    display_draw_utf8_ex(wtx + wtw + wdw, wty, wcol, "C", wsc);
+    int wtop = wicon_y + WX_ICON_BOTTOM(wr) + 4;
+    int wty = wtop + (12 * wpct + 50) / 100;  /* baseline: font ascent 12 px at 100% */
+    display_draw_utf8_pct(wtx, wty, wcol, wt, wpct);
+    draw_degree(wtx + wtw, wty, wcol, 1);
+    display_draw_utf8_pct(wtx + wtw + wdw, wty, wcol, "C", wpct);
     /* remember where the weather is: a tap there opens the Weather tab */
-    s_wx_hit[0] = wicon_x - 2 * wr;
+    s_wx_hit[0] = wicon_x - 2 * wr < wtx ? wicon_x - 2 * wr : wtx;
     s_wx_hit[1] = wicon_y - 2 * wr;
     s_wx_hit[2] = wicon_x + 2 * wr > wtx + wall ? wicon_x + 2 * wr : wtx + wall;
-    s_wx_hit[3] = wty + 4 * wsc;
+    s_wx_hit[3] = wty + 4;
 
     display_draw_button(VOL_MINUS_X, VOL_Y, VOL_BTN_W, VOL_BTN_H, "-", 0, 2);
     display_draw_button(VOL_PLUS_X, VOL_Y, VOL_BTN_W, VOL_BTN_H, "+", 0, 2);
@@ -2472,9 +2562,14 @@ void display_draw_ya(const display_ya_info_t *info)
         xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
     }
     display_fill_bg();
-    const char *hdr = TR("Яндекс", "Yandex");
+    const char *hdr = info->service ? "Audius" : TR("Яндекс", "Yandex");
     display_draw_utf8_ex(10, 30, COL_TEXT, hdr, 2);
-    ya_logo(10 + display_utf8_width_ex(hdr, 2) + UX(8) + 25, SRC_PWR_Y + SRC_PWR_H / 2 - YA_LOGO_N / 2);
+    if (info->service) {
+        au_logo_draw(10 + display_utf8_width_ex(hdr, 2) + UX(8) + 25, SRC_PWR_Y + SRC_PWR_H / 2 - YA_LOGO_N / 2,
+                     YA_LOGO_N);
+    } else {
+        ya_logo(10 + display_utf8_width_ex(hdr, 2) + UX(8) + 25, SRC_PWR_Y + SRC_PWR_H / 2 - YA_LOGO_N / 2);
+    }
     display_draw_button(SRC_PWR_X, SRC_PWR_Y, SRC_PWR_W, SRC_PWR_H, info->pwr_on ? TR("ВКЛ", "ON") : TR("ВЫКЛ", "OFF"),
                         info->pwr_on, 1);
 
@@ -2487,8 +2582,9 @@ void display_draw_ya(const display_ya_info_t *info)
     } else {
         display_fill_rect(cx, cy, cs, cs, COL_MUTED);
         display_fill_rect(cx + 2, cy + 2, cs - 4, cs - 4, 0x10A2);
-        int nw = display_utf8_width_ex("Y", 2);
-        display_draw_utf8_ex(cx + (cs - nw) / 2, cy + cs / 2 + 8, COL_MUTED, "Y", 2);
+        const char *ph = info->service ? "A" : "Y";
+        int nw = display_utf8_width_ex(ph, 2);
+        display_draw_utf8_ex(cx + (cs - nw) / 2, cy + cs / 2 + 8, COL_MUTED, ph, 2);
     }
     int tx = cx + cs + UX(14);
     int tmax = s_w - tx - UX(8);
@@ -2500,8 +2596,8 @@ void display_draw_ya(const display_ya_info_t *info)
         ya_text(tx, UY(80), tmax, COL_HEADER, st);
     }
     ya_text(tx, UY(114), tmax, COL_TEXT, info->artist && info->artist[0] ? info->artist : "");
-    ya_text(tx, UY(140), tmax, COL_SCROLL, info->title && info->title[0] ? info->title
-                                              : TR("Моя волна", "My Wave"));
+    const char *wave = info->service ? (info->wave_label ? info->wave_label : "") : TR("Моя волна", "My Wave");
+    ya_text(tx, UY(140), tmax, COL_SCROLL, info->title && info->title[0] ? info->title : wave);
     if (info->progress >= 0) {
         int bx = tx;
         int bw = tmax;
@@ -2516,7 +2612,7 @@ void display_draw_ya(const display_ya_info_t *info)
 
     int wx, wy, ww, wh;
     ya_wave_rect(&wx, &wy, &ww, &wh);
-    display_draw_button(wx, wy, ww, wh, TR("МОЯ ВОЛНА", "MY WAVE"), 0, 1);
+    display_draw_button(wx, wy, ww, wh, info->service ? wave : TR("МОЯ ВОЛНА", "MY WAVE"), 0, 1);
 
     if (ya_has_vol()) {
         display_draw_button(VOL_MINUS_X, YA_VOL_Y, VOL_BTN_W, VOL_BTN_H, "-", 0, 2);
@@ -3336,7 +3432,7 @@ void display_draw_search(const display_search_info_t *info)
 
 static void menu_layout(int count, int *x0, int *y0, int *bw, int *bh, int *gx, int *gy, int *cols)
 {
-    int c = 3;
+    int c = count > 12 ? 4 : 3; /* 13+ cells: five rows of three would be too low */
     if (count < 1) {
         count = 1;
     }
@@ -3454,6 +3550,11 @@ static void glass_round_rect(int x, int y, int w, int h, int r, uint16_t tint, i
 
 void display_draw_menu(const char *const *labels, int count, int selected)
 {
+    display_draw_menu_ex(labels, count, selected, 0);
+}
+
+void display_draw_menu_ex(const char *const *labels, int count, int selected, int lit)
+{
     if (!labels) {
         return;
     }
@@ -3473,7 +3574,25 @@ void display_draw_menu(const char *const *labels, int count, int selected)
         int sc = (bh >= 40) ? 2 : 1;
         /* barely tinted glass; the selected tab a bit denser */
         glass_round_rect(x, y, bw, bh, 8, on ? COL_WATER_ON : COL_WATER, on ? 96 : 34);
+        if (i < 31 && ((lit >> i) & 1)) {  /* switch on: a green wash over the glass */
+            glass_round_rect(x + 2, y + 2, bw - 4, bh - 4, 6, 0x07E0, on ? 60 : 80);
+        }
         const char *lab = labels[i] ? labels[i] : "";
+        const char *nl = strchr(lab, '\n');
+        if (nl) {  /* two lines, scale 1, centred */
+            char l1[48];
+            size_t n1 = (size_t)(nl - lab);
+            if (n1 >= sizeof(l1)) {
+                n1 = sizeof(l1) - 1;
+            }
+            memcpy(l1, lab, n1);
+            l1[n1] = 0;
+            const char *l2 = nl + 1;
+            int cy = y + bh / 2;
+            display_draw_utf8_ex(x + (bw - display_utf8_width_ex(l1, 1)) / 2, cy - 2, COL_HEADER, l1, 1);
+            display_draw_utf8_ex(x + (bw - display_utf8_width_ex(l2, 1)) / 2, cy + 14, COL_HEADER, l2, 1);
+            continue;
+        }
         int tw = display_utf8_width_ex(lab, sc);
         while (sc > 1 && tw > bw - 8) {
             sc = 1;

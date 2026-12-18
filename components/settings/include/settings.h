@@ -36,6 +36,11 @@ typedef struct {
     int bass;
     int mid;
     int treble;
+    bool loudness;     /* tone compensation at low volume (NVS "loud", default off) */
+    bool agc;          /* auto volume: station level riding (NVS "agc", default off) */
+    int balance;       /* -10 left only .. +10 right only (NVS "bal") */
+    bool soft_start;   /* 1.5 s fade-in on a new station / source (NVS "soft", default on) */
+    int sd_mode;       /* SD/USB order: 0 folder loop, 1 repeat track, 2 shuffle, 3 next folder ("sdMode") */
     bool alarm_on;
     int alarm_h;
     int alarm_m;
@@ -59,6 +64,8 @@ typedef struct {
 
 void settings_load(void);
 void settings_save(void);
+/* same, written later from an internal-stack task: use it from the UI task */
+void settings_save_async(void);
 void settings_save_weather(void);
 void settings_save_mqtt(void);
 void settings_save_alarm(void);

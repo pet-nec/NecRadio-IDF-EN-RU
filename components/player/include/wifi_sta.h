@@ -23,7 +23,19 @@ esp_err_t wifi_sta_save(const char *ssid, const char *pass);
 /* Setup mode: really join ssid/pass (AP stays up, AP+STA) and wait for an IP.
  * ESP_OK = connected; otherwise a short reason for the screen goes to why. */
 esp_err_t wifi_sta_try(const char *ssid, const char *pass, int timeout_ms, char *why, size_t why_n);
-void wifi_sta_erase(void);
+void wifi_sta_erase(void);  /* all saved networks */
+
+/* Saved networks (up to 5). Slot 0 = the main one ("ssid"/"pass"). With several saved,
+ * the radio joins the strongest one in range at boot and moves to the next saved one
+ * after 3 failed reconnects. Changes apply on the next connect. */
+typedef struct {
+    char ssid[33];
+    int slot;
+    bool current;  /* connected to this one now */
+} wifi_saved_t;
+int wifi_saved_list(wifi_saved_t *out, int max);
+esp_err_t wifi_saved_add(const char *ssid, const char *pass);  /* known SSID: new password */
+esp_err_t wifi_saved_del(int slot);
 
 typedef struct {
     char ssid[33];

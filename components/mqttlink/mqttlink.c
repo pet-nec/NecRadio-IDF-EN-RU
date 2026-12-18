@@ -8,6 +8,7 @@
 #include "stations.h"
 #include "nr_lang.h"
 #include "yamusic.h"
+#include "audius.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -42,7 +43,8 @@ void mqtt_link_publish_state(void)
     char attrs[256];
     snprintf(attrs, sizeof(attrs),
              "{\"station\":\"%s\",\"title\":\"%s\",\"artist\":\"%s\"}",
-             player_source() == SRC_YANDEX ? "Yandex Music" : stations_name(player_index()),
+             player_source() == SRC_YANDEX ? "Yandex Music" :
+             player_source() == SRC_AUDIUS ? "Audius" : stations_name(player_index()),
              player_title(), player_artist());
     publish("necradio/attributes", attrs, 1);
 }
@@ -133,6 +135,20 @@ static void handle_cmd(const char *payload)
         return;
     }
     ESP_LOGI(TAG, "command %s", payload);
+    if (player_source() == SRC_AUDIUS) {
+        if (strcmp(payload, "play") == 0) {
+            if (!au_playing()) {
+                au_pp();
+            }
+            mqtt_link_publish_state();
+            return;
+        }
+        if (strcmp(payload, "stop") == 0 || strcmp(payload, "next") == 0 || strcmp(payload, "prev") == 0) {
+            (payload[0] == 's' ? au_stop() : payload[0] == 'n' ? au_next() : au_prev());
+            mqtt_link_publish_state();
+            return;
+        }
+    }
     if (player_source() == SRC_YANDEX) {
         /* Yandex Music is the source: the same keys drive the wave */
         if (strcmp(payload, "play") == 0) {

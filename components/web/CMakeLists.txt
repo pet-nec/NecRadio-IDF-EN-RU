@@ -3,7 +3,7 @@
 # universal update bin keeps each kit's language.
 
 idf_component_register(
-    SRCS "web.c" "netupd.c" "html_page.cpp" "crash_note.c"
+    SRCS "web.c" "netupd.c" "html_page.cpp" "crash_note.c" "mdns_lite.c"
     INCLUDE_DIRS "include" "../app/include"
     REQUIRES
         board
@@ -25,6 +25,7 @@ idf_component_register(
         fm
         dlna
         yamusic
+        audius
         app_update
         esp_app_format
         esp_timer

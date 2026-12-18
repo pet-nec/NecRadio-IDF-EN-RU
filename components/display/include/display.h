@@ -86,7 +86,7 @@ typedef struct {
     const char *weekday;
     const char *alarm;
     const uint16_t *logo_pix;
-    int ya_logo; /* Yandex Music plays: its sign instead of the station logo */
+    int ya_logo; /* 1 Yandex Music, 2 Audius plays: its sign instead of the station logo */
     int weather_fetched;
     int weather_code;
     float weather_temp;
@@ -165,6 +165,9 @@ int display_utf8_width(const char *s);
 int display_utf8_width_ex(const char *s, int scale);
 void display_draw_utf8_pct(int x, int y_baseline, uint16_t color, const char *s, int pct);
 int display_utf8_width_pct(const char *s, int pct);
+/* faux-bold unifont: strokes bold + 1 px thick, spacing px extra between letters */
+void display_draw_utf8_bold(int x, int y_baseline, uint16_t color, const char *s, int bold, int spacing);
+int display_utf8_width_bold(const char *s, int bold, int spacing);
 /* drop an incomplete multi-byte character at the end (after strlcpy/snprintf cut it) */
 void display_utf8_trim_tail(char *s);
 int display_utf8_chars(const char *s);
@@ -212,6 +215,8 @@ typedef struct {
     const uint16_t *cover; /* COVER_SIDE x COVER_SIDE RGB565, NULL = placeholder */
     int cover_side;
     int volume;            /* 0..100 */
+    int service;           /* 0 Yandex, 1 Audius (same screen, own header and sign) */
+    const char *wave_label; /* Audius: genre / list on the big button */
 } display_ya_info_t;
 
 void display_draw_ya(const display_ya_info_t *info);
@@ -316,6 +321,9 @@ void display_draw_clock(const display_clock_info_t *info);
 void display_set_nav_focus(int focus);
 void display_draw_search(const display_search_info_t *info);
 void display_draw_menu(const char *const *labels, int count, int selected);
+/* lit >= 0: that cell is drawn tinted ("switch on"); a label may hold one '\n' (2 lines) */
+/* lit: bit mask of the cells shown "on" (green) */
+void display_draw_menu_ex(const char *const *labels, int count, int selected, int lit);
 void display_menu_cell(int index, int count, int *x, int *y, int *w, int *h);
 void display_draw_saver_clock(const char *time, const char *weekday, const char *date);
 void display_refresh_time(const char *time, const char *date, const char *weekday,

@@ -2,7 +2,7 @@
     "Lang":  "ru",
     "Fm":  true,
     "Bt":  true,
-    "Usb":  false,
+    "Usb":  true,
     "Sd":  true,
     "SdBus":  true,
     "Touch":  true,

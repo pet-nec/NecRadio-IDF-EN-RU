@@ -21,6 +21,9 @@ int __attribute__((weak)) player_source(void) { return -1; }
 
 #include <ctype.h>
 #include <dirent.h>
+#include <stdlib.h>
+#include <strings.h>
+#include "esp_random.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -33,6 +36,7 @@ typedef struct {
     char title[96];
     uint8_t dir;
     uint8_t up;
+    uint8_t pl;   /* a playlist file (.m3u/.m3u8/.pls), opened like a folder */
 } sd_file_t;
 
 static sdmmc_card_t *s_card;
@@ -48,6 +52,8 @@ static const char *s_mount = SD_MOUNT;
 /* big lists live in PSRAM: internal RAM is needed by WiFi, lwIP and DMA */
 EXT_RAM_BSS_ATTR static sd_file_t s_files[SD_MAX_FILES];
 static int s_n;
+static int s_mode;               /* play order, see sd_set_play_mode() */
+static uint64_t s_shuffle_done;  /* shuffle: files of this list already played */
 static int s_play = -1;
 static char s_play_path[160];
 static char s_browse[160];
@@ -109,6 +115,58 @@ static bool audio_ext(const char *name)
     ext[n] = 0;
     return !strcmp(ext, "mp3") || !strcmp(ext, "aac") || !strcmp(ext, "wav") || !strcmp(ext, "m4a") ||
            !strcmp(ext, "flac") || !strcmp(ext, "ogg") || !strcmp(ext, "opus");
+}
+
+static bool playlist_ext(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot && (!strcasecmp(dot, ".m3u") || !strcasecmp(dot, ".m3u8") || !strcasecmp(dot, ".pls"));
+}
+
+/* "Track 2" before "Track 10", case-insensitive */
+static int nat_cmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            while (*a == '0' && isdigit((unsigned char)a[1])) {
+                a++;
+            }
+            while (*b == '0' && isdigit((unsigned char)b[1])) {
+                b++;
+            }
+            const char *ea = a;
+            const char *eb = b;
+            while (isdigit((unsigned char)*ea)) {
+                ea++;
+            }
+            while (isdigit((unsigned char)*eb)) {
+                eb++;
+            }
+            if (ea - a != eb - b) {
+                return (int)((ea - a) - (eb - b));
+            }
+            int c = strncmp(a, b, (size_t)(ea - a));
+            if (c) {
+                return c;
+            }
+            a = ea;
+            b = eb;
+            continue;
+        }
+        int ca = tolower((unsigned char)*a);
+        int cb = tolower((unsigned char)*b);
+        if (ca != cb) {
+            return ca - cb;
+        }
+        a++;
+        b++;
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+static int item_cmp(const void *x, const void *y)
+{
+    return nat_cmp(((const sd_file_t *)x)->title, ((const sd_file_t *)y)->title);
 }
 
 static void make_title(const char *name, char *out, size_t n)
@@ -296,6 +354,7 @@ static void add_item(const char *path, const char *title, int dir, int up)
     strlcpy(s_files[s_n].title, title ? title : "", sizeof(s_files[s_n].title));
     s_files[s_n].dir = dir ? 1 : 0;
     s_files[s_n].up = up ? 1 : 0;
+    s_files[s_n].pl = 0;
     s_n++;
 }
 
@@ -334,13 +393,19 @@ static void list_browse(void)
     if (show_up()) {
         add_item("", "..", 1, 1);
     }
+    int first = s_n;
     DIR *d = opendir(s_browse);
     if (!d) {
         return;
     }
     struct dirent *e;
     while ((e = readdir(d)) != NULL && s_n < SD_MAX_FILES) {
-        if (e->d_name[0] == '.' || !entry_is_dir(s_browse, e)) {
+        if (e->d_name[0] == '.') {
+            continue;
+        }
+        int dir = entry_is_dir(s_browse, e);
+        int pl = !dir && playlist_ext(e->d_name);
+        if (!dir && !pl) {
             continue;
         }
         char path[160];
@@ -355,8 +420,10 @@ static void list_browse(void)
             title[tn + 1] = 0;
         }
         add_item(path, title, 1, 0);
+        s_files[s_n - 1].pl = pl ? 1 : 0;
     }
     closedir(d);
+    int files = s_n;
     d = opendir(s_browse);
     if (!d) {
         return;
@@ -374,6 +441,169 @@ static void list_browse(void)
         add_item(path, title, 0, 0);
     }
     closedir(d);
+    /* FAT returns entries in the order they were written: sort by name like a PC does,
+     * folders (and playlists) first, then the tracks ("2" before "10") */
+    qsort(&s_files[first], (size_t)(files - first), sizeof(s_files[0]), item_cmp);
+    qsort(&s_files[files], (size_t)(s_n - files), sizeof(s_files[0]), item_cmp);
+}
+
+/* ---- playlists (.m3u / .m3u8 / .pls): opened like a folder, order kept ---- */
+
+static const char *volume_root(const char *path)
+{
+    return !strncmp(path, USB_MOUNT, strlen(USB_MOUNT)) ? USB_MOUNT : SD_MOUNT;
+}
+
+/* "a/./b/../c" -> "a/c" in place */
+static void norm_path(char *p)
+{
+    char *out = p;
+    const char *in = p;
+    while (*in) {
+        if (in[0] == '/' && in[1] == '.' && (in[2] == '/' || !in[2])) {
+            in += 2;
+            continue;
+        }
+        if (in[0] == '/' && in[1] == '.' && in[2] == '.' && (in[3] == '/' || !in[3])) {
+            in += 3;
+            while (out > p && *(out - 1) != '/') {
+                out--;
+            }
+            if (out > p) {
+                out--;  /* drop the slash too */
+            }
+            continue;
+        }
+        *out++ = *in++;
+    }
+    *out = 0;
+}
+
+static void pl_add(const char *pl_dir, const char *root, char *entry, const char *title)
+{
+    /* trim, Windows slashes */
+    while (*entry == ' ' || *entry == '\t') {
+        entry++;
+    }
+    size_t n = strlen(entry);
+    while (n && (entry[n - 1] == '\r' || entry[n - 1] == '\n' || entry[n - 1] == ' ')) {
+        entry[--n] = 0;
+    }
+    if (!n || strstr(entry, "://")) {
+        return;  /* empty, or a stream URL: not a file on this drive */
+    }
+    for (char *c = entry; *c; c++) {
+        if (*c == '\\') {
+            *c = '/';
+        }
+    }
+    const char *rel = entry;
+    if (isalpha((unsigned char)rel[0]) && rel[1] == ':') {
+        rel += 2;  /* "D:/Music/x.mp3" from a PC: the same path from the drive root */
+    }
+    char full[320];
+    if (rel[0] == '/') {
+        snprintf(full, sizeof(full), "%s%s", root, rel);
+    } else {
+        snprintf(full, sizeof(full), "%s/%s", pl_dir, rel);
+    }
+    norm_path(full);
+    struct stat st;
+    if (stat(full, &st) != 0) {
+        /* other folder layout on the PC: try the file next to the playlist */
+        const char *base = strrchr(rel, '/');
+        snprintf(full, sizeof(full), "%s/%s", pl_dir, base ? base + 1 : rel);
+        if (stat(full, &st) != 0) {
+            return;
+        }
+    }
+    if (strlen(full) >= sizeof(s_files[0].path) || !audio_ext(full)) {
+        return;
+    }
+    char t[96];
+    if (title && title[0]) {
+        strlcpy(t, title, sizeof(t));
+    } else {
+        make_title(full, t, sizeof(t));
+    }
+    add_item(full, t, 0, 0);
+}
+
+static bool browse_is_playlist(void)
+{
+    struct stat st;
+    return s_browse[0] && playlist_ext(s_browse) && stat(s_browse, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void list_playlist(void)
+{
+    add_item("", "..", 1, 1);
+    FILE *f = fopen(s_browse, "r");
+    if (!f) {
+        return;
+    }
+    char dir[160];
+    strlcpy(dir, s_browse, sizeof(dir));
+    char *sl = strrchr(dir, '/');
+    if (sl) {
+        *sl = 0;
+    }
+    const char *root = volume_root(s_browse);
+    const char *dot = strrchr(s_browse, '.');
+    int pls = dot && !strcasecmp(dot, ".pls");
+    char *line = malloc(512);
+    char *pend = malloc(320);  /* .pls: FileN waits for its TitleN */
+    if (!line || !pend) {
+        free(line);
+        free(pend);
+        fclose(f);
+        return;
+    }
+    pend[0] = 0;
+    char title[96] = {0};
+    int first = 1;
+    while (s_n < SD_MAX_FILES && fgets(line, 512, f)) {
+        char *l = line;
+        if (first && (uint8_t)l[0] == 0xEF && (uint8_t)l[1] == 0xBB && (uint8_t)l[2] == 0xBF) {
+            l += 3;  /* UTF-8 BOM */
+        }
+        first = 0;
+        size_t n = strlen(l);
+        while (n && (l[n - 1] == '\r' || l[n - 1] == '\n')) {
+            l[--n] = 0;
+        }
+        if (pls) {
+            char *eq = strchr(l, '=');
+            if (!eq) {
+                continue;
+            }
+            if (!strncasecmp(l, "File", 4)) {
+                if (pend[0]) {
+                    pl_add(dir, root, pend, title);
+                }
+                strlcpy(pend, eq + 1, 320);
+                title[0] = 0;
+            } else if (!strncasecmp(l, "Title", 5)) {
+                strlcpy(title, eq + 1, sizeof(title));
+            }
+            continue;
+        }
+        if (l[0] == '#') {
+            if (!strncasecmp(l, "#EXTINF:", 8)) {
+                const char *c = strchr(l, ',');
+                strlcpy(title, c ? c + 1 : "", sizeof(title));
+            }
+            continue;
+        }
+        pl_add(dir, root, l, title);
+        title[0] = 0;
+    }
+    if (pls && pend[0] && s_n < SD_MAX_FILES) {
+        pl_add(dir, root, pend, title);
+    }
+    free(line);
+    free(pend);
+    fclose(f);
 }
 
 static void restore_play(const char *was)
@@ -419,7 +649,12 @@ void sd_scan(void)
             return;
         }
     }
-    list_browse();
+    if (browse_is_playlist()) {
+        list_playlist();
+    } else {
+        list_browse();
+    }
+    s_shuffle_done = 0;
     restore_play(was);
     ESP_LOGI(TAG, "folder %s entries=%d", s_browse, s_n);
 }
@@ -844,6 +1079,188 @@ int sd_next_file(int idx, int dir)
         }
     }
     return -1;
+}
+
+/* ---- play order ---------------------------------------------------------- */
+
+void sd_set_play_mode(int mode)
+{
+    s_mode = (mode >= SD_MODE_LOOP && mode <= SD_MODE_NEXT_DIR) ? mode : SD_MODE_LOOP;
+    s_shuffle_done = 0;
+}
+
+int sd_play_mode(void)
+{
+    return s_mode;
+}
+
+static int file_ok(int i)
+{
+    return i >= 0 && i < s_n && !s_files[i].dir && s_files[i].path[0];
+}
+
+/* a random file of the list not played yet in this round (then a new round) */
+static int shuffle_pick(int idx)
+{
+    if (idx >= 0 && idx < 64) {
+        s_shuffle_done |= 1ull << idx;
+    }
+    for (int round = 0; round < 2; round++) {
+        int cnt = 0;
+        for (int i = 0; i < s_n; i++) {
+            if (file_ok(i) && i != idx && !(i < 64 && (s_shuffle_done >> i) & 1)) {
+                cnt++;
+            }
+        }
+        if (cnt > 0) {
+            int k = (int)(esp_random() % (uint32_t)cnt);
+            for (int i = 0; i < s_n; i++) {
+                if (file_ok(i) && i != idx && !(i < 64 && (s_shuffle_done >> i) & 1) && k-- == 0) {
+                    return i;
+                }
+            }
+        }
+        s_shuffle_done = (idx >= 0 && idx < 64) ? (1ull << idx) : 0;  /* all played: new round */
+    }
+    return file_ok(idx) ? idx : -1;
+}
+
+static int dir_has_audio(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d) {
+        return 0;
+    }
+    struct dirent *e;
+    int yes = 0;
+    while (!yes && (e = readdir(d)) != NULL) {
+        yes = e->d_name[0] != '.' && audio_ext(e->d_name) && !entry_is_dir(dir, e);
+    }
+    closedir(d);
+    return yes;
+}
+
+/* the subfolder of `dir` that comes first by name after `after` ("" = the first one) */
+static bool subdir_after(const char *dir, const char *after, char *out, size_t n)
+{
+    DIR *d = opendir(dir);
+    if (!d) {
+        return false;
+    }
+    char best[256] = {0};
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.' || !entry_is_dir(dir, e)) {
+            continue;
+        }
+        if (after[0] && nat_cmp(e->d_name, after) <= 0) {
+            continue;
+        }
+        if (!best[0] || nat_cmp(e->d_name, best) < 0) {
+            strlcpy(best, e->d_name, sizeof(best));
+        }
+    }
+    closedir(d);
+    return best[0] && join_path(out, n, dir, best);
+}
+
+/* depth-first successor of folder `cur` under `root` (name order); false at the end */
+static bool folder_succ(const char *root, char *cur, size_t n)
+{
+    char next[160];
+    if (subdir_after(cur, "", next, sizeof(next))) {
+        strlcpy(cur, next, n);
+        return true;
+    }
+    while (strcmp(cur, root) != 0) {
+        char *slash = strrchr(cur, '/');
+        if (!slash || slash == cur) {
+            return false;
+        }
+        char name[160];
+        strlcpy(name, slash + 1, sizeof(name));
+        *slash = 0;  /* cur = parent */
+        if (subdir_after(cur, name, next, sizeof(next))) {
+            strlcpy(cur, next, n);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* open the next folder (depth first, wraps at the drive root) that has tracks */
+static bool folder_advance(void)
+{
+    if (!s_browse[0] || browse_is_playlist()) {
+        return false;
+    }
+    const char *root = volume_root(s_browse);
+    char cur[160];
+    strlcpy(cur, s_browse, sizeof(cur));
+    for (int k = 0; k < 256; k++) {
+        if (!folder_succ(root, cur, sizeof(cur))) {
+            strlcpy(cur, root, sizeof(cur));
+        }
+        if (!strcmp(cur, s_browse)) {
+            return false;  /* went all the way round */
+        }
+        if (dir_has_audio(cur)) {
+            ESP_LOGI(TAG, "next folder %s", cur);
+            strlcpy(s_browse, cur, sizeof(s_browse));
+            s_play_path[0] = 0;
+            sd_scan();
+            sd_rebuild_stations();
+            ui_redraw();
+            return true;
+        }
+    }
+    return false;
+}
+
+static int first_file(void)
+{
+    for (int i = 0; i < s_n; i++) {
+        if (file_ok(i)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int sd_auto_next(int idx)
+{
+    switch (s_mode) {
+    case SD_MODE_REPEAT:
+        return file_ok(idx) ? idx : sd_next_file(idx, 1);
+    case SD_MODE_SHUFFLE:
+        return shuffle_pick(idx);
+    case SD_MODE_NEXT_DIR:
+        for (int i = idx + 1; i < s_n; i++) {
+            if (file_ok(i)) {
+                return i;
+            }
+        }
+        if (browse_is_playlist()) {
+            return -1;  /* a playlist ends where it ends */
+        }
+        if (folder_advance()) {
+            return first_file();
+        }
+        return sd_next_file(idx, 1);  /* the only folder with tracks: loop it */
+    default:
+        return sd_next_file(idx, 1);
+    }
+}
+
+int sd_step_file(int idx, int dir)
+{
+    if (dir > 0 && s_mode == SD_MODE_SHUFFLE) {
+        return shuffle_pick(idx);
+    }
+    if (dir > 0 && s_mode == SD_MODE_NEXT_DIR) {
+        return sd_auto_next(idx);
+    }
+    return sd_next_file(idx, dir);
 }
 
 int sd_kind_count(int usb)
