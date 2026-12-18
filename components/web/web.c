@@ -3029,6 +3029,14 @@ static esp_err_t handle_update(httpd_req_t *req)
         set_status(req, "400 Bad Request");
         return send_text(req, "text/plain", TR("Пустой запрос", "empty"));
     }
+    /* a multipart wrapper adds well under 4 KB; anything bigger does not fit the slot
+     * (an old-layout radio getting a 5 MB-layout image): say so before writing */
+    if ((size_t)left > dst->size + 4096) {
+        set_status(req, "413 Payload Too Large");
+        return send_text(req, "text/plain",
+                         TR("Прошивка больше раздела памяти. Нужна однократная перепрошивка по USB: " NETUPD_FLASHER_URL,
+                            "Firmware is larger than the slot. Reflash once over USB: " NETUPD_FLASHER_URL));
+    }
 
     esp_ota_handle_t ota = 0;
     esp_err_t err = esp_ota_begin(dst, OTA_WITH_SEQUENTIAL_WRITES, &ota);

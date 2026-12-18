@@ -2103,6 +2103,50 @@ void display_boot_screen(const char *msg)
     }
 }
 
+/* One centred line of the layout notice, shrunk until it fits the screen width. */
+static void notice_line(int *y, uint16_t col, const char *s, int pct)
+{
+    int w = display_utf8_width_pct(s, pct);
+    while (w > s_w - 8 && pct > 60) {
+        pct -= 5;
+        w = display_utf8_width_pct(s, pct);
+    }
+    int x = (s_w - w) / 2;
+    *y += (16 * pct + 50) / 100;  /* font line height 16 px at 100% */
+    display_draw_utf8_pct(x < 2 ? 2 : x, *y - (4 * pct + 50) / 100, col, s, pct);
+    *y += (6 * pct + 50) / 100;
+}
+
+void display_relayout_notice(const char *url)
+{
+    if (s_mu) {
+        xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
+    }
+    const int big = s_h >= 280;
+    const int p = big ? 130 : 100;
+    display_fill(0x0000);
+    int y = big ? 24 : 10;
+    notice_line(&y, 0xFFE0, TR("Нужно обновить прошивку", "Firmware update needed"), p + 20);
+    notice_line(&y, 0xFFE0, TR("один раз по USB", "once over USB"), p + 20);
+    y += big ? 12 : 6;
+    notice_line(&y, COL_TEXT, TR("Новые версии не помещаются", "New versions do not fit"), p);
+    notice_line(&y, COL_TEXT, TR("в старую разметку памяти.", "the old flash layout."), p);
+    notice_line(&y, COL_TEXT, TR("Откройте в Chrome или Edge:", "Open in Chrome or Edge:"), p);
+    if (url && url[0]) {
+        const char *u = url;
+        if (strncmp(u, "https://", 8) == 0) {
+            u += 8;
+        }
+        notice_line(&y, 0x3D7F, u, p);
+    }
+    y += big ? 12 : 6;
+    notice_line(&y, COL_MUTED, TR("Подробнее - в веб-интерфейсе радио", "Details: the radio's web page"), p - 10);
+    display_flush();
+    if (s_mu) {
+        xSemaphoreGiveRecursive(s_mu);
+    }
+}
+
 static int s_wx_hit[4] = {-1, -1, -1, -1};  /* x0, y0, x1, y1 of the main-screen weather */
 
 bool display_main_weather_hit(int x, int y)

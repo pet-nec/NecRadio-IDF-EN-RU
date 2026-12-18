@@ -33,6 +33,7 @@
 #include "wifi_sta.h"
 #include "weather.h"
 #include "mqttlink.h"
+#include "netupd.h"
 #include "yamusic.h"
 #include "audius.h"
 
@@ -106,6 +107,12 @@ void app_boot(void)
     if (display_init() == ESP_OK) {
         display_set_brightness(settings_get()->brightness);
         display_boot_screen("IDF " FW_VERSION);
+        if (netupd_layout_old()) {
+            /* old 3 MB slots: later images will not fit, ask for one USB reflash */
+            ESP_LOGW(TAG, "old flash layout: reflash over USB at " NETUPD_FLASHER_URL);
+            display_relayout_notice(NETUPD_FLASHER_URL);
+            vTaskDelay(pdMS_TO_TICKS(10000));
+        }
     }
     bool force_setup = encoder_setup_requested();
 

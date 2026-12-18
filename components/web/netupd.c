@@ -81,6 +81,27 @@ static char s_date[16];
 static char s_time[16];
 static char s_err[128];  /* Cyrillic messages take 2 bytes per letter */
 static volatile int64_t s_last_check_us;
+static volatile int s_big;          /* the last checked image is larger than the free OTA slot */
+
+/* Slots of the current layout are 5 MB; the old layout had 3 MB ones. */
+#define NU_SLOT_NEW_LAYOUT 0x500000
+
+bool netupd_layout_old(void)
+{
+    const esp_partition_t *p = esp_ota_get_running_partition();
+    return p && p->size < NU_SLOT_NEW_LAYOUT;
+}
+
+/* An image larger than the other OTA slot cannot be installed: say why instead of
+ * downloading 3 MB and failing with "OTA write failed". len <= 0 = size unknown. */
+static int image_too_big(int64_t len)
+{
+    const esp_partition_t *dst = esp_ota_get_next_update_partition(NULL);
+    return dst && len > 0 && len > (int64_t)dst->size;
+}
+
+#define NU_ERR_TOO_BIG TR("новая прошивка больше раздела: нужна перепрошивка по USB", \
+                          "new firmware is larger than the slot: reflash over USB")
 
 static int url_is_https(void)
 {
@@ -330,7 +351,8 @@ static void do_check(void)
     }
     s_state = NU_CHECKING;
     s_err[0] = 0;
-    esp_http_client_handle_t c = open_url(NULL);
+    int64_t total = 0;
+    esp_http_client_handle_t c = open_url(&total);
     if (!c) {
         s_reach = 0;
         s_avail = 0;
@@ -367,6 +389,12 @@ static void do_check(void)
             s_avail = 0;
         }
     }
+    s_big = s_avail && image_too_big(total);
+    if (s_big) {
+        s_avail = 0;
+        snprintf(s_err, sizeof(s_err), "%s", NU_ERR_TOO_BIG);
+        ESP_LOGW(TAG, "v%s is %lld bytes, larger than the OTA slot", s_ver, (long long)total);
+    }
     if (s_avail && !was) {
         ESP_LOGI(TAG, "update available: v%s %s %s", s_ver, s_date, s_time);
     }
@@ -388,6 +416,13 @@ static void do_install(void)
     int64_t total = 0;
     esp_http_client_handle_t c = open_url(&total);
     if (!c) {
+        s_state = NU_IDLE;
+        return;
+    }
+    if (image_too_big(total)) {
+        snprintf(s_err, sizeof(s_err), "%s", NU_ERR_TOO_BIG);
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
         s_state = NU_IDLE;
         return;
     }
@@ -599,7 +634,9 @@ void netupd_json(char *out, size_t n)
     snprintf(out, n,
              "{\"url\":\"%s\",\"state\":\"%s\",\"pct\":%d,\"avail\":%s,\"reach\":%s,"
              "\"ver\":\"%s\",\"date\":\"%s\",\"time\":\"%s\","
-             "\"cur_ver\":\"%.31s\",\"cur_date\":\"%.15s\",\"cur_time\":\"%.15s\",\"err\":\"%s\"}",
+             "\"cur_ver\":\"%.31s\",\"cur_date\":\"%.15s\",\"cur_time\":\"%.15s\",\"err\":\"%s\","
+             "\"big\":%s,\"relayout\":%s,\"flasher\":\"" NETUPD_FLASHER_URL "\"}",
              url, k_state[s_state], s_pct, s_avail ? "true" : "false", s_reach ? "true" : "false",
-             s_ver, s_date, s_time, run->version, run->date, run->time, err);
+             s_ver, s_date, s_time, run->version, run->date, run->time, err, s_big ? "true" : "false",
+             netupd_layout_old() ? "true" : "false");
 }

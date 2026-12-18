@@ -141,6 +141,8 @@ int display_is_flushing(void);
 int display_bus_try(void);
 void display_bus_give(void);
 void display_boot_screen(const char *msg);
+/* full-screen "reflash once over USB" notice for radios on the old 3 MB layout */
+void display_relayout_notice(const char *url);
 
 typedef struct {
     int present;
