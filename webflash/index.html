@@ -92,7 +92,7 @@
         <label class="check" id="ir-label"><input type="checkbox" id="ir"> <span id="ir-text" data-i18n="ir">ИК-пульт NEC (VS1838)</span></label>
       </div>
       <div class="acts" id="acts"></div>
-      <p class="hint" data-i18n="btnHint">Кнопки только на DevKit: между GPIO и GND, подтяжка внутренняя. На JC3248 ИК-приёмник сидит на GPIO44.</p>
+      <p class="hint" data-i18n="btnHint">Кнопки между GPIO и GND, подтяжка внутренняя. Пины кнопок и ИК-приёмника — в блоке пинов ниже. На JC3248 кнопка 1 по умолчанию — BOOT на плате (GPIO0).</p>
       <label class="check" id="fmi2s-row"><input type="checkbox" id="fmI2s"> <span data-i18n="fmI2s">FM-звук в ЦАП по I2S (RDA5807FP)</span></label>
       <p class="hint" data-i18n="fmI2sHint">Только чип RDA5807FP (у M нет I2S) и только DevKit. Выкл. — аналоговый выход, как у RDA5807M.</p>
     </section>
@@ -107,6 +107,13 @@
       <p class="hint" data-i18n="sdHint">Без своей шины карта сидит на SPI экрана (общий SCK/MOSI/MISO, свой только CS). Своя шина — отдельные SCK/MOSI/MISO (SPI3).</p>
       <div id="pin-grid" class="pin-blocks"></div>
       <button type="button" id="pin-reset" data-i18n="pinReset">По умолчанию</button>
+    </section>
+
+    <section id="sec-jcpins" class="radio-only">
+      <h2 data-i18n="jcPins">Пины JC3248 (GPIO)</h2>
+      <p class="hint" data-i18n="jcNote">Экран, тач, SD, подсветка и динамик разведены на плате, их пины не меняются. Меняются только пины на разъёмах.</p>
+      <div id="jc-pin-grid" class="pin-blocks"></div>
+      <button type="button" id="jc-pin-reset" data-i18n="pinReset">По умолчанию</button>
     </section>
 
     <section>
@@ -125,6 +132,11 @@
     <section class="go">
       <p id="summary" class="summary"></p>
       <button type="button" id="flash" data-i18n="flash">Прошить</button>
+      <div class="radio-only build-row">
+        <button type="button" id="build-merge" data-i18n="buildMerge">Собрать merge-bin (полная прошивка)</button>
+        <button type="button" id="build-ota" data-i18n="buildOta">Собрать bin для обновления</button>
+        <p class="hint" data-i18n="buildHint">merge-bin — один файл с адреса 0x0 с настройками выше (Wi‑Fi на радио сотрётся), для esptool или другого прошивальщика. bin для обновления — для веб-интерфейса радио: пины, экран и язык радио берёт из своей памяти.</p>
+      </div>
       <progress id="bar" max="100" value="0"></progress>
       <pre id="log" aria-live="polite"></pre>
     </section>

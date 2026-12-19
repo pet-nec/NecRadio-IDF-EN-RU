@@ -241,12 +241,25 @@ function assertChoices() {
     if (spec.board !== BOARD.JC3248 || spec.disp !== KDISP.AXS15231B) {
         fail('JC3248 spec lost the board or the AXS15231B panel');
     }
-    for (const value of Object.values(spec.pins)) {
-        if (value !== -1) fail(`JC3248 pin leaked into the blob: ${value}`);
+    /* header pins at the board_jc3248.h defaults, panel/touch/SD pins stay -1 */
+    const jcWant = {
+        enc_a: 5, enc_b: 6, enc_btn: 7, i2s_bclk: 9, i2s_lrc: 46, i2s_dout: 14,
+        fm_sda: 15, fm_scl: 16, bt_tx: 17, bt_rx: 18,
+    };
+    for (const [name, value] of Object.entries(spec.pins)) {
+        const want = jcWant[name] ?? -1;
+        if (value !== want) fail(`JC3248 pin ${name} = ${value}, expected ${want}`);
     }
-    if (spec.hw_btn_count !== 0 || spec.flags.invert !== 0 || spec.flags.fm_i2s !== 0 || spec.flags.touch !== 1) {
-        fail(`JC3248 flags should ignore DevKit-only options: ${JSON.stringify(spec.flags)} count ${spec.hw_btn_count}`);
+    if (JSON.stringify(spec.hw_btn) !== JSON.stringify([0, 43, 38]) || spec.hw_btn_count !== 3) {
+        fail(`JC3248 buttons mismatch: ${JSON.stringify(spec.hw_btn)} count ${spec.hw_btn_count}`);
     }
+    if (spec.flags.invert !== 0 || spec.flags.fm_i2s !== 0 || spec.flags.touch !== 1) {
+        fail(`JC3248 flags should ignore DevKit-only options: ${JSON.stringify(spec.flags)}`);
+    }
+    jc.jcPins = { ...jc.jcPins, ENC_A: 38, IR_PIN: 43 };
+    const moved = kitSpecFromChoices(jc);
+    if (moved.pins.enc_a !== 38 || moved.ir_pin !== 43) fail(`JC3248 moved pins lost: ${JSON.stringify(moved)}`);
+    jc.jcPins = defaultChoices().jcPins;
     if (spec.ir_pin !== 44 || spec.flags.ir !== 1 || spec.flags.lang_en !== 1 || spec.flags.usb_host !== 1) {
         fail(`JC3248 IR/lang/usb mismatch ${JSON.stringify(spec)}`);
     }
@@ -284,8 +297,15 @@ function assertChoices() {
     }
 
     if (validatePins(defaultChoices()) !== null) {
-        fail('JC3248 must not run the DevKit pin check');
+        fail(`default JC3248 pins rejected: ${JSON.stringify(validatePins(defaultChoices()))}`);
     }
+    const jcBad = defaultChoices();
+    jcBad.jcPins = { ...jcBad.jcPins, FM_SDA: 12 };
+    if (!validatePins(jcBad) || validatePins(jcBad).code !== 'taken') fail('JC3248 SD GPIO was accepted');
+    jcBad.jcPins = { ...defaultChoices().jcPins, FM_SDA: 5 };
+    if (!validatePins(jcBad) || validatePins(jcBad).code !== 'dup') fail('JC3248 duplicate GPIO was accepted');
+    jcBad.encoder = false;
+    if (validatePins(jcBad) !== null) fail('JC3248 check looked at the pins of a part that is not fitted');
     const ok = defaultChoices();
     ok.board = 'devkit';
     ok.buttons = 0;

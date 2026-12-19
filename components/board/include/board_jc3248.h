@@ -1,6 +1,9 @@
 #pragma once
 
-/* JC3248W535 onboard wiring. Do not retarget these.
+/* JC3248W535 wiring. The panel, touch, SD slot, backlight and the onboard speaker are
+   fixed. The pins on the headers (encoder, external DAC, FM, BT UART, buttons, IR) are
+   defaults: the flasher may override them in kit_config.h, and kit_runtime.h reads them
+   from g_kit at run time.
    NS4168 speaker: BCLK 42, LRC 2, DOUT 41.
    External DAC: BCLK 9, DOUT 14, LRC 46. GPIO46 is a normal output on the S3 (input-only
    is the ESP32-S2 / classic ESP32); it is a strapping pin, so nothing may pull it high
@@ -16,16 +19,28 @@
 #define I2S_BCLK_INT  42
 #define I2S_LRC_INT    2
 #define I2S_DOUT_INT  41
+#ifndef I2S_BCLK_EXT
 #define I2S_BCLK_EXT   9
+#endif
+#ifndef I2S_LRC_EXT
 #define I2S_LRC_EXT   46
+#endif
+#ifndef I2S_DOUT_EXT
 #define I2S_DOUT_EXT  14
+#endif
 #define I2S_BCLK  I2S_BCLK_INT
 #define I2S_LRC   I2S_LRC_INT
 #define I2S_DOUT  I2S_DOUT_INT
 
+#ifndef ENC_A
 #define ENC_A    5
+#endif
+#ifndef ENC_B
 #define ENC_B    6
+#endif
+#ifndef ENC_BTN
 #define ENC_BTN  7
+#endif
 
 #define LCD_QSPI_CS   45
 #define LCD_QSPI_CLK  47
@@ -55,10 +70,18 @@
 #define BL_LEDC_FREQ 5000
 #define BL_LEDC_RES 8
 
+#ifndef FM_SDA
 #define FM_SDA 15
+#endif
+#ifndef FM_SCL
 #define FM_SCL 16
+#endif
 
+#ifndef BT_UART_TX
 #define BT_UART_TX 17
+#endif
+#ifndef BT_UART_RX
 #define BT_UART_RX 18
+#endif
 #define BT_UART_NUM 1
 #define BT_UART_BAUD 115200

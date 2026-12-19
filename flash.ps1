@@ -100,9 +100,42 @@ $PinTitleEn = @{
     BT_UART_TX = 'BT TX (TX pin)'; BT_UART_RX = 'BT RX (RX pin)'
 }
 function Get-PinTitle($d) {
+    if ($script:LangEn -and $d.En) { return $d.En }
     if ($script:LangEn -and $PinTitleEn.ContainsKey($d.Key)) { return $PinTitleEn[$d.Key] }
     return $d.Title
 }
+# JC3248 header pins the flasher can change (defaults = board_jc3248.h). The panel, touch,
+# SD slot, backlight and the onboard speaker are wired on the board and stay put.
+# GPIO0 is the BOOT key on the board: a ready-made button 1.
+$JcPinDefs = @(
+    @{ Key = 'ENC_A';        Title = 'Энкодер A';        En = 'Encoder A';     Def = 5;  Grp = 'enc' },
+    @{ Key = 'ENC_B';        Title = 'Энкодер B';        En = 'Encoder B';     Def = 6;  Grp = 'enc' },
+    @{ Key = 'ENC_BTN';      Title = 'Энкодер SW';       En = 'Encoder SW';    Def = 7;  Grp = 'enc' },
+    @{ Key = 'I2S_BCLK_EXT'; Title = 'Внешн. ЦАП BCK';   En = 'Ext. DAC BCK';  Def = 9;  Grp = 'dac' },
+    @{ Key = 'I2S_LRC_EXT';  Title = 'Внешн. ЦАП LCK';   En = 'Ext. DAC LCK';  Def = 46; Grp = 'dac' },
+    @{ Key = 'I2S_DOUT_EXT'; Title = 'Внешн. ЦАП DIN';   En = 'Ext. DAC DIN';  Def = 14; Grp = 'dac' },
+    @{ Key = 'FM_SDA';       Title = 'FM SDA';           En = 'FM SDA';        Def = 15; Grp = 'fm' },
+    @{ Key = 'FM_SCL';       Title = 'FM SCL';           En = 'FM SCL';        Def = 16; Grp = 'fm' },
+    @{ Key = 'BT_UART_TX';   Title = 'BT TX';            En = 'BT TX';         Def = 17; Grp = 'bt' },
+    @{ Key = 'BT_UART_RX';   Title = 'BT RX';            En = 'BT RX';         Def = 18; Grp = 'bt' },
+    @{ Key = 'HW_BTN1';      Title = 'Кнопка 1';         En = 'Button 1';      Def = 0;  Grp = 'b1' },
+    @{ Key = 'HW_BTN2';      Title = 'Кнопка 2';         En = 'Button 2';      Def = 43; Grp = 'b2' },
+    @{ Key = 'HW_BTN3';      Title = 'Кнопка 3';         En = 'Button 3';      Def = 38; Grp = 'b3' },
+    @{ Key = 'IR_PIN';       Title = 'ИК-приёмник';      En = 'IR receiver';   Def = 44; Grp = 'ir' }
+)
+# GPIOs the JC3248 uses on the board, plus the ones the S3 module does not have
+$JcPinReserved = @{}
+foreach ($e in @(
+        @(1, 'подсветка', 'backlight'), @(2, 'динамик', 'speaker'), @(41, 'динамик', 'speaker'), @(42, 'динамик', 'speaker'),
+        @(3, 'тач', 'touch'), @(4, 'тач', 'touch'), @(8, 'тач', 'touch'),
+        @(10, 'SD', 'SD'), @(11, 'SD', 'SD'), @(12, 'SD', 'SD'), @(13, 'SD', 'SD'),
+        @(21, 'экран', 'display'), @(39, 'экран', 'display'), @(40, 'экран', 'display'), @(45, 'экран', 'display'),
+        @(47, 'экран', 'display'), @(48, 'экран', 'display'), @(19, 'USB D-', 'USB D-'), @(20, 'USB D+', 'USB D+'))) {
+    $JcPinReserved[[int]$e[0]] = @($e[1], $e[2])
+}
+foreach ($g in 22..25) { $JcPinReserved[$g] = @('нет на S3', 'not on S3') }
+foreach ($g in 26..32) { $JcPinReserved[$g] = @('флеш/PSRAM', 'flash/PSRAM') }
+foreach ($g in 33..37) { $JcPinReserved[$g] = @('PSRAM', 'PSRAM') }
 # actions for the extra buttons (Id = ui_remote_t name in components/ui/include/ui.h)
 $BtnActs = @(
     @{ Id = 'UI_RC_PREV';       Text = 'пред. станция' },
@@ -157,6 +190,8 @@ $SettingsFile = Join-Path $PSScriptRoot 'flash_settings.json'
 function Load-FlashSettings {
     $s = @{ Fm = $true; Bt = $true; Usb = $false; Sd = $true; SdBus = $false; Touch = $true; Invert = $false; Pins = @{}; Btns = 0; Acts = @($BtnActDef); Ir = $false; FmI2s = $false }
     foreach ($d in $PinDefs) { $s.Pins[$d.Key] = $d.Def }
+    $s.JcPins = @{}
+    foreach ($d in $JcPinDefs) { $s.JcPins[$d.Key] = $d.Def }
     if (Test-Path -LiteralPath $SettingsFile) {
         try {
             $j = Get-Content -LiteralPath $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -180,6 +215,12 @@ function Load-FlashSettings {
                 $v = $j.Pins.($d.Key)
                 if ($null -ne $v) { $s.Pins[$d.Key] = [int]$v }
             }
+            if ($null -ne $j.JcPins) {
+                foreach ($d in $JcPinDefs) {
+                    $v = $j.JcPins.($d.Key)
+                    if ($null -ne $v) { $s.JcPins[$d.Key] = [int]$v }
+                }
+            }
         } catch {
             Write-Host (T 'flash_settings.json не прочитался, беру значения по умолчанию.' 'Could not read flash_settings.json, using defaults.') -ForegroundColor Yellow
         }
@@ -190,6 +231,12 @@ function Load-FlashSettings {
 function Save-FlashSettings($fm, $bt, $pins, $hw) {
     $o = [ordered]@{ Lang = $(if ($script:LangEn) { 'en' } else { 'ru' }); Fm = $fm; Bt = $bt; Usb = [bool]$hw.Usb; Sd = [bool]$hw.Sd; SdBus = [bool]$hw.SdBus; Touch = [bool]$hw.Touch; Invert = [bool]$hw.Invert; Btns = [int]$hw.Btns; Acts = @($hw.Acts); Ir = [bool]$hw.Ir; FmI2s = [bool]$hw.FmI2s; Pins = [ordered]@{} }
     foreach ($d in $PinDefs) { $o.Pins[$d.Key] = [int]$pins[$d.Key] }
+    $o.JcPins = [ordered]@{}
+    foreach ($d in $JcPinDefs) {
+        $v = $d.Def
+        if ($hw.JcPins -and $null -ne $hw.JcPins[$d.Key]) { $v = $hw.JcPins[$d.Key] }
+        $o.JcPins[$d.Key] = [int]$v
+    }
     $utf8 = New-Object System.Text.UTF8Encoding $false
     [IO.File]::WriteAllText($SettingsFile, ($o | ConvertTo-Json -Depth 4), $utf8)
 }
@@ -205,6 +252,23 @@ function Test-DevkitPins($pins, $groups) {
         $ttl = Get-PinTitle $d
         if ($g -lt 0 -or $g -gt 48) { return ((T '{0}: GPIO{1} вне диапазона 0..48' '{0}: GPIO{1} is outside 0..48') -f $ttl, $g) }
         if ($PinReserved.ContainsKey($g)) { return ((T '{0}: GPIO{1} занят ({2})' '{0}: GPIO{1} is taken ({2})') -f $ttl, $g, (Get-PinReserved $g)) }
+        if ($used.ContainsKey($g)) { return ((T 'GPIO{0} выбран дважды: {1} и {2}' 'GPIO{0} is used twice: {1} and {2}') -f $g, $used[$g], $ttl) }
+        $used[$g] = $ttl
+    }
+    return ''
+}
+
+function Test-JcPins($pins, $groups) {
+    $used = @{}
+    foreach ($d in $JcPinDefs) {
+        if ($d.Grp -ne '' -and -not $groups[$d.Grp]) { continue }
+        $g = [int]$pins[$d.Key]
+        $ttl = Get-PinTitle $d
+        if ($g -lt 0 -or $g -gt 48) { return ((T '{0}: GPIO{1} вне диапазона 0..48' '{0}: GPIO{1} is outside 0..48') -f $ttl, $g) }
+        if ($JcPinReserved.ContainsKey($g)) {
+            $why = $JcPinReserved[$g][$(if ($script:LangEn) { 1 } else { 0 })]
+            return ((T '{0}: GPIO{1} занят на плате ({2})' '{0}: GPIO{1} is used on the board ({2})') -f $ttl, $g, $why)
+        }
         if ($used.ContainsKey($g)) { return ((T 'GPIO{0} выбран дважды: {1} и {2}' 'GPIO{0} is used twice: {1} and {2}') -f $g, $used[$g], $ttl) }
         $used[$g] = $ttl
     }
@@ -328,12 +392,19 @@ $($dispBlock -join "`r`n")
             }
         }
     }
+    if ($board -eq 'JC3248' -and $hw -and $hw.JcPins) {
+        $kitText += "`n/* JC3248 header pins chosen in the flasher (defaults in board_jc3248.h) */`n"
+        foreach ($d in $JcPinDefs) {
+            if ($d.Key -eq 'IR_PIN') { continue }
+            $kitText += ("#define {0} {1}`n" -f $d.Key, [int]$hw.JcPins[$d.Key])
+        }
+    }
     $invN = if ($hw -and $hw.Invert -and $board -eq 'DevKit') { '1' } else { '0' }
     $kitText += ("`n/* 1 = invert colours of the SPI panel (flasher checkbox) */`n#define KIT_INVERT {0}`n" -f $invN)
     $kitText += "/* picture and touch rotation are set from the web, not the flasher */`n#define KIT_ROTATE180 0`n"
     $kitText += "#define KIT_TOUCH180 0`n"
     $btns = 0
-    if ($hw -and $board -eq 'DevKit') { $btns = [Math]::Max(0, [Math]::Min(3, [int]$hw.Btns)) }
+    if ($hw -and ($board -eq 'DevKit' -or $board -eq 'JC3248')) { $btns = [Math]::Max(0, [Math]::Min(3, [int]$hw.Btns)) }
     $kitText += "`n/* extra buttons to GND (0..3) and NEC IR remote, see components/hwextra */`n"
     $kitText += ("#define HW_BTN_COUNT {0}`n" -f $btns)
     for ($i = 0; $i -lt 3; $i++) {
@@ -346,7 +417,11 @@ $($dispBlock -join "`r`n")
     $kitText += ("#define USB_HOST_ENABLED {0}`n" -f $usbN)
     if ($hw -and $hw.Ir) {
         $kitText += "#define IR_ENABLED`n"
-        if ($board -eq 'JC3248') { $kitText += ("#define IR_PIN {0}`n" -f $JcIrPin) }
+        if ($board -eq 'JC3248') {
+            $irPin = $JcIrPin
+            if ($hw.JcPins -and $null -ne $hw.JcPins['IR_PIN']) { $irPin = [int]$hw.JcPins['IR_PIN'] }
+            $kitText += ("#define IR_PIN {0}`n" -f $irPin)
+        }
     } else {
         $kitText += "/* #define IR_ENABLED */`n"
     }
@@ -914,6 +989,53 @@ $cbFmI2s.Checked = [bool]$script:fs.FmI2s
 $pinPanel.Controls.Add($cbFmI2s)
 $tipSd.SetToolTip($cbFmI2s, 'Только чип RDA5807FP (у M нет I2S). Ножки чипа: GPIO3 (SCK) -> ЦАП BCK, GPIO1 (WS) -> ЦАП LCK, GPIO2 (SD) -> пин «FM I2S SD». Выкл. — аналоговый выход L/R, как у RDA5807M.')
 
+# JC3248: only the header pins move; panel, touch, SD, backlight and speaker are on the board
+$jcPanel = New-Object System.Windows.Forms.Panel
+$jcPanel.Location = New-Object System.Drawing.Point 424, 12
+$jcPanel.Size = New-Object System.Drawing.Size 470, 670
+$jcPanel.Visible = $false
+$form.Controls.Add($jcPanel)
+$jcTitle = New-Object System.Windows.Forms.Label
+$jcTitle.Text = 'Пины JC3248 (GPIO)'
+$jcTitle.Location = New-Object System.Drawing.Point 0, 0
+$jcTitle.AutoSize = $true
+$jcPanel.Controls.Add($jcTitle)
+$jcNote = New-Object System.Windows.Forms.Label
+$jcNote.Text = 'Экран, тач, SD, подсветка и динамик разведены на плате, их пины не меняются.'
+$jcNote.Location = New-Object System.Drawing.Point 0, 24
+$jcNote.Size = New-Object System.Drawing.Size 460, 40
+$jcPanel.Controls.Add($jcNote)
+$script:jcNud = @{}
+$script:jcLbl = @{}
+$jcRows = [Math]::Ceiling($JcPinDefs.Count / 2)
+$i = 0
+foreach ($d in $JcPinDefs) {
+    $col = [int][Math]::Floor($i / $jcRows)
+    $px = $col * 236
+    $py0 = 70 + ($i % $jcRows) * 28
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $d.Title
+    $l.Location = New-Object System.Drawing.Point $px, ($py0 + 3)
+    $l.Size = New-Object System.Drawing.Size 140, 22
+    $jcPanel.Controls.Add($l)
+    $script:jcLbl[$d.Key] = $l
+    $n = New-Object System.Windows.Forms.NumericUpDown
+    $n.Minimum = 0
+    $n.Maximum = 48
+    $n.Value = [decimal][Math]::Max(0, [Math]::Min(48, [int]$script:fs.JcPins[$d.Key]))
+    $n.Location = New-Object System.Drawing.Point ($px + 144), $py0
+    $n.Size = New-Object System.Drawing.Size 70, 24
+    $jcPanel.Controls.Add($n)
+    $script:jcNud[$d.Key] = $n
+    $i++
+}
+$jcReset = New-Object System.Windows.Forms.Button
+$jcReset.Text = 'По умолчанию'
+$jcReset.Location = New-Object System.Drawing.Point 0, (70 + $jcRows * 28 + 6)
+$jcReset.Size = New-Object System.Drawing.Size 450, 30
+$jcReset.Add_Click({ foreach ($d in $JcPinDefs) { $script:jcNud[$d.Key].Value = [decimal]$d.Def } })
+$jcPanel.Controls.Add($jcReset)
+
 function Get-PinGroups {
     $n = $cmbBtnN.SelectedIndex
     return @{
@@ -928,6 +1050,7 @@ function Get-PinGroups {
         touch = [bool]$cbTouch.Checked
         sd  = [bool]$cbSd.Checked
         sdbus = ([bool]$cbSd.Checked -and [bool]$cbSdBus.Checked)
+        dac = [bool]$rbDacYes.Checked
     }
 }
 function Sync-PinEnable {
@@ -935,7 +1058,10 @@ function Sync-PinEnable {
     foreach ($d in $PinDefs) {
         $script:pinNud[$d.Key].Enabled = ($d.Grp -eq '') -or [bool]$g[$d.Grp]
     }
-    $dv = $rbDv.Checked
+    foreach ($d in $JcPinDefs) {
+        $script:jcNud[$d.Key].Enabled = ($d.Grp -eq '') -or [bool]$g[$d.Grp]
+    }
+    $dv = -not $rbBt.Checked
     $cmbBtnN.Enabled = $dv
     $lblBn.Enabled = $dv
     for ($i = 0; $i -lt 3; $i++) {
@@ -944,11 +1070,7 @@ function Sync-PinEnable {
     $cbIr.Enabled = -not $rbBt.Checked
     $cbSdBus.Enabled = $cbSd.Checked
     $cbFmI2s.Enabled = $cbFm.Checked
-    if ($rbJc.Checked) {
-        $cbIr.Text = ((T 'ИК-пульт NEC (VS1838) на GPIO{0}' 'NEC IR remote (VS1838) on GPIO{0}') -f $JcIrPin)
-    } else {
-        $cbIr.Text = (T 'ИК-пульт NEC (VS1838)' 'NEC IR remote (VS1838)')
-    }
+    $cbIr.Text = (T 'ИК-пульт NEC (VS1838)' 'NEC IR remote (VS1838)')
 }
 $cbFm.Add_CheckedChanged({ Sync-PinEnable })
 $cbBtMod.Add_CheckedChanged({
@@ -966,6 +1088,7 @@ $cbSd.Add_CheckedChanged({ Sync-PinEnable })
 $cbTouch.Add_CheckedChanged({ Sync-PinEnable })
 $cbSdBus.Add_CheckedChanged({ Sync-PinEnable })
 $cbFmI2s.Add_CheckedChanged({ Sync-PinEnable })
+$rbDacYes.Add_CheckedChanged({ Sync-PinEnable })
 
 $start = New-Object System.Windows.Forms.Button
 $start.Text = 'Старт'
@@ -1001,7 +1124,8 @@ function Update-BoardUi {
     $cbUsb.Enabled = -not $isBt
     $isDv = $rbDv.Checked
     $pinPanel.Visible = $isDv
-    $form.ClientSize = New-Object System.Drawing.Size $(if ($isDv) { 900 } else { 420 }), 780
+    $jcPanel.Visible = $isJc
+    $form.ClientSize = New-Object System.Drawing.Size $(if ($isDv -or $isJc) { 900 } else { 420 }), 780
     $btnMerge.Enabled = -not $isBt
     $btnOta.Enabled = -not $isBt
     Sync-PinEnable
@@ -1013,7 +1137,7 @@ function Update-BoardUi {
         return
     }
     if ($isJc) {
-        $dacNote.Text = (T 'JC3248: Нет — динамик на плате. Да — внешний ЦАП: BCLK 9, DOUT 14, LRC 46.' 'JC3248: No = speaker on the board. Yes = external DAC: BCLK 9, DOUT 14, LRC 46.')
+        $dacNote.Text = (T 'JC3248: Нет — динамик на плате. Да — внешний ЦАП, пины справа (по умолчанию BCK 9, LCK 46, DIN 14).' 'JC3248: No = speaker on the board. Yes = external DAC, pins on the right (default BCK 9, LCK 46, DIN 14).')
         for ($i = 0; $i -lt $script:portList.Count; $i++) {
             if ($script:portList[$i].Kind -eq 'JC3248') { $combo.SelectedIndex = $i }
         }
@@ -1058,7 +1182,7 @@ function Apply-Lang {
     $lbl6.Text = (T '6. Кнопки (на GND) и ИК-пульт' '6. Buttons (to GND) and IR remote')
     $lblBn.Text = (T 'Кнопок' 'Buttons')
     $tipHw.SetToolTip($cbIr, (T 'Приёмник VS1838/TSOP: OUT на GPIO, VCC 3.3 В. Пульты NEC (почти все дешёвые): громкость, пред./след., play/pause.' 'VS1838/TSOP receiver: OUT to a GPIO, VCC 3.3 V. NEC remotes (almost all cheap ones): volume, prev/next, play/pause.'))
-    $tipHw.SetToolTip($cmbBtnN, (T 'Только DevKit. Кнопка между GPIO и GND, подтяжка внутренняя. Пины — справа.' 'DevKit only. Button between GPIO and GND, internal pull-up. Pins are on the right.'))
+    $tipHw.SetToolTip($cmbBtnN, (T 'Кнопка между GPIO и GND, подтяжка внутренняя. Пины — справа. На JC3248 кнопка 1 по умолчанию — BOOT на плате (GPIO0).' 'Button between GPIO and GND, internal pull-up. Pins are on the right. On JC3248 button 1 defaults to the BOOT key on the board (GPIO0).'))
     for ($i = 0; $i -lt $script:actCmb.Count; $i++) {
         $c = $script:actCmb[$i]
         $sel = $c.SelectedIndex
@@ -1088,6 +1212,10 @@ function Apply-Lang {
     $tipSd.SetToolTip($cbSdBus, (T 'Выкл. — карта на шине экрана (SCK/MOSI/MISO общие, свой только CS). Вкл. — отдельные SCK/MOSI/MISO (SPI3).' 'Off = the card shares the display bus (common SCK/MOSI/MISO, own CS only). On = separate SCK/MOSI/MISO (SPI3).'))
     foreach ($d in $PinDefs) { $script:pinLbl[$d.Key].Text = (Get-PinTitle $d) }
     $pinReset.Text = (T 'По умолчанию' 'Defaults')
+    $jcTitle.Text = (T 'Пины JC3248 (GPIO)' 'JC3248 pins (GPIO)')
+    $jcNote.Text = (T 'Экран, тач, SD, подсветка и динамик разведены на плате, их пины не меняются.' 'Display, touch, SD, backlight and speaker are wired on the board; their pins do not move.')
+    foreach ($d in $JcPinDefs) { $script:jcLbl[$d.Key].Text = (Get-PinTitle $d) }
+    $jcReset.Text = (T 'По умолчанию' 'Defaults')
     $start.Text = (T 'Старт' 'Start')
     $btnMerge.Text = (T 'Собрать merge-bin (полная прошивка)' 'Build merge-bin (full image)')
     $btnOta.Text = (T 'Собрать bin для обновления' 'Build update bin')
@@ -1138,6 +1266,15 @@ function Close-WithJob([string]$job) {
     }
     $pins = @{}
     foreach ($d in $PinDefs) { $pins[$d.Key] = Get-PinValue $d.Key }
+    $jcPins = @{}
+    foreach ($d in $JcPinDefs) { $jcPins[$d.Key] = [int]$script:jcNud[$d.Key].Value }
+    if ($board -eq 'JC3248' -and -not $isOta) {
+        $bad = Test-JcPins $jcPins (Get-PinGroups)
+        if ($bad) {
+            [System.Windows.Forms.MessageBox]::Show(((T 'Пины JC3248: {0}' 'JC3248 pins: {0}') -f $bad), 'NecRadio')
+            return
+        }
+    }
     if ($board -eq 'DevKit' -and -not $isOta) {
         $bad = Test-DevkitPins $pins (Get-PinGroups)
         if ($bad) {
@@ -1146,7 +1283,7 @@ function Close-WithJob([string]$job) {
         }
     }
     $hw = @{
-        Btns = $(if ($board -eq 'DevKit') { [int]$cmbBtnN.SelectedIndex } else { 0 })
+        Btns = $(if ($board -ne 'BT') { [int]$cmbBtnN.SelectedIndex } else { 0 })
         Acts = @($script:actCmb | ForEach-Object { $BtnActs[$_.SelectedIndex].Id })
         Ir   = [bool]$cbIr.Checked
         Usb  = [bool]$cbUsb.Checked
@@ -1155,9 +1292,10 @@ function Close-WithJob([string]$job) {
         Touch = [bool]$cbTouch.Checked
         Invert = [bool]$cbInvert.Checked
         FmI2s = ($board -eq 'DevKit' -and [bool]$cbFmI2s.Checked)
+        JcPins = $jcPins
     }
     if ($board -ne 'BT') {
-        $hwSave = @{ Btns = [int]$cmbBtnN.SelectedIndex; Acts = $hw.Acts; Ir = $hw.Ir; Usb = $hw.Usb; Sd = $hw.Sd; SdBus = $hw.SdBus; Touch = $hw.Touch; Invert = $hw.Invert; FmI2s = [bool]$cbFmI2s.Checked }
+        $hwSave = @{ Btns = [int]$cmbBtnN.SelectedIndex; Acts = $hw.Acts; Ir = $hw.Ir; Usb = $hw.Usb; Sd = $hw.Sd; SdBus = $hw.SdBus; Touch = $hw.Touch; Invert = $hw.Invert; FmI2s = [bool]$cbFmI2s.Checked; JcPins = $jcPins }
         Save-FlashSettings ([bool]$cbFm.Checked) ([bool]$cbBtMod.Checked) $pins $hwSave
     }
     $script:picked = @{

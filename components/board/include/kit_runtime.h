@@ -141,7 +141,35 @@
 #undef PANEL_SPI_HZ
 #define PANEL_SPI_HZ ((int)g_panel.spi_hz)
 
-#else /* JC3248 / custom: wiring and panel fixed by the board */
+#elif defined(NEC_BOARD_JC3248)
+/* panel, touch, SD and speaker are fixed by the board; header pins come from g_kit
+ * (i2s_* = the external DAC there, the speaker keeps I2S_*_INT) */
+#define KIT_FM_I2S_OUT 0
+#undef ENC_A
+#define ENC_A ((int)g_kit.enc_a)
+#undef ENC_B
+#define ENC_B ((int)g_kit.enc_b)
+#undef ENC_BTN
+#define ENC_BTN ((int)g_kit.enc_btn)
+#undef I2S_BCLK_EXT
+#define I2S_BCLK_EXT ((int)g_kit.i2s_bclk)
+#undef I2S_LRC_EXT
+#define I2S_LRC_EXT ((int)g_kit.i2s_lrc)
+#undef I2S_DOUT_EXT
+#define I2S_DOUT_EXT ((int)g_kit.i2s_dout)
+#undef FM_SDA
+#define FM_SDA ((int)g_kit.fm_sda)
+#undef FM_SCL
+#define FM_SCL ((int)g_kit.fm_scl)
+#undef BT_UART_TX
+#define BT_UART_TX ((int)g_kit.bt_tx)
+#undef BT_UART_RX
+#define BT_UART_RX ((int)g_kit.bt_rx)
+#ifndef FM_I2S_DIN
+#define FM_I2S_DIN -1
+#endif
+
+#else /* custom: wiring and panel fixed by the board */
 #define KIT_FM_I2S_OUT 0
 #ifndef FM_I2S_DIN
 #define FM_I2S_DIN -1

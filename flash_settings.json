@@ -44,5 +44,21 @@
                  "SD_SCK":  14,
                  "SD_MOSI":  47,
                  "SD_MISO":  2
-             }
+             },
+    "JcPins":  {
+                   "ENC_A":  5,
+                   "ENC_B":  6,
+                   "ENC_BTN":  7,
+                   "I2S_BCLK_EXT":  9,
+                   "I2S_LRC_EXT":  46,
+                   "I2S_DOUT_EXT":  14,
+                   "FM_SDA":  15,
+                   "FM_SCL":  16,
+                   "BT_UART_TX":  17,
+                   "BT_UART_RX":  18,
+                   "HW_BTN1":  0,
+                   "HW_BTN2":  43,
+                   "HW_BTN3":  38,
+                   "IR_PIN":  44
+               }
 }

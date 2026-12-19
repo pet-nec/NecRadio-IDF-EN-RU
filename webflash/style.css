@@ -164,7 +164,7 @@ select, input[type="number"] { padding: 6px 8px; }
   .pin-blocks { max-width: none; }
 }
 
-#pin-reset, #flash {
+#pin-reset, #jc-pin-reset, #flash, #build-merge, #build-ota {
   cursor: pointer;
   padding: 10px 16px;
 }
@@ -178,6 +178,10 @@ select, input[type="number"] { padding: 6px 8px; }
 }
 
 #flash:disabled { opacity: 0.5; cursor: progress; }
+
+.build-row { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.build-row .hint { flex-basis: 100%; margin: 4px 0 0; }
+#build-merge:disabled, #build-ota:disabled { opacity: 0.5; cursor: progress; }
 
 .summary { margin-bottom: 12px; }
 

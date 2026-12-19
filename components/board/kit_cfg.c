@@ -142,6 +142,22 @@ static const kit_cfg_t s_build = {
     .sd_sck = SD_SCK,
     .sd_mosi = SD_MOSI,
     .sd_miso = SD_MISO,
+#elif defined(NEC_BOARD_JC3248)
+    /* panel, touch, SD and speaker are on the board; the header pins can move.
+     * i2s_* hold the EXTERNAL DAC pins here (the speaker pins are fixed). */
+    .tft_dc = -1, .tft_cs = -1, .tft_rst = -1, .tft_mosi = -1, .tft_sck = -1, .tft_miso = -1,
+    .bl = -1,
+    .enc_a = ENC_A,
+    .enc_b = ENC_B,
+    .enc_btn = ENC_BTN,
+    .i2s_bclk = I2S_BCLK_EXT,
+    .i2s_lrc = I2S_LRC_EXT,
+    .i2s_dout = I2S_DOUT_EXT,
+    .fm_sda = FM_SDA,
+    .fm_scl = FM_SCL,
+    .bt_tx = BT_UART_TX,
+    .bt_rx = BT_UART_RX,
+    .t_cs = -1, .t_irq = -1, .sd_cs = -1, .sd_sck = -1, .sd_mosi = -1, .sd_miso = -1,
 #else
     .tft_dc = -1, .tft_cs = -1, .tft_rst = -1, .tft_mosi = -1, .tft_sck = -1, .tft_miso = -1,
     .bl = -1, .enc_a = -1, .enc_b = -1, .enc_btn = -1, .i2s_bclk = -1, .i2s_lrc = -1,
@@ -311,6 +327,17 @@ void kit_cfg_load(void)
     }
 #if defined(NEC_BOARD_JC3248)
     g_kit.disp = KDISP_AXS15231B;  /* the panel is part of the board */
+    /* Kits saved before JC3248 pins could move have -1 there: board defaults. */
+    int8_t *pin[] = {&g_kit.enc_a, &g_kit.enc_b, &g_kit.enc_btn, &g_kit.i2s_bclk, &g_kit.i2s_lrc,
+                     &g_kit.i2s_dout, &g_kit.fm_sda, &g_kit.fm_scl, &g_kit.bt_tx, &g_kit.bt_rx};
+    const int8_t def[] = {s_build.enc_a, s_build.enc_b, s_build.enc_btn, s_build.i2s_bclk,
+                          s_build.i2s_lrc, s_build.i2s_dout, s_build.fm_sda, s_build.fm_scl,
+                          s_build.bt_tx, s_build.bt_rx};
+    for (size_t i = 0; i < sizeof(def); i++) {
+        if (*pin[i] < 0 || *pin[i] > 48) {
+            *pin[i] = def[i];
+        }
+    }
 #else
     if (g_kit.disp == KDISP_AXS15231B || g_kit.disp >= KDISP_COUNT) {
         g_kit.disp = KIT_DISP_BUILD;

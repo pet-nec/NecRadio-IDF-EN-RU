@@ -14,8 +14,8 @@
  * and installs it into the other OTA slot, then reboots. Settings are not touched.
  *
  * One worker task does both the checks and the install, so they never overlap. Its stack
- * is in PSRAM (internal RAM is short while a stream plays); the install itself runs in a
- * short-lived internal-stack task because flash writes switch the cache off. */
+ * is in PSRAM (internal RAM is short while a stream plays); only the flash writes of an
+ * install run in a short-lived small internal-stack task, because they switch the cache off. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +32,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 
@@ -401,6 +402,76 @@ static void do_check(void)
     s_state = NU_IDLE;
 }
 
+/* esp_ota_begin/write/end erase and program flash with the cache off: a task whose stack
+ * is in PSRAM must not do that (spi_flash asserts it). The download and TLS stay in the
+ * worker (PSRAM stack); only the flash calls go to this small internal-RAM task, so an
+ * install needs a 3.5 KB internal block, not 6 KB for the whole HTTPS download. */
+#define NU_WR_STACK 3584
+
+typedef enum {
+    NW_BEGIN = 0,
+    NW_WRITE,
+    NW_END,
+    NW_SETBOOT,
+    NW_ABORT,
+    NW_RESTART,
+    NW_QUIT,
+} nu_wr_op_t;
+
+static SemaphoreHandle_t s_wr_go;
+static SemaphoreHandle_t s_wr_done;
+static volatile nu_wr_op_t s_wr_op;
+static const esp_partition_t *s_wr_dst;
+static esp_ota_handle_t s_wr_ota;
+static const void *s_wr_buf;
+static size_t s_wr_len;
+static volatile esp_err_t s_wr_res;
+
+static void writer_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xSemaphoreTake(s_wr_go, portMAX_DELAY);
+        nu_wr_op_t op = s_wr_op;
+        esp_err_t r = ESP_OK;
+        switch (op) {
+        case NW_BEGIN:
+            r = esp_ota_begin(s_wr_dst, OTA_WITH_SEQUENTIAL_WRITES, &s_wr_ota);
+            break;
+        case NW_WRITE:
+            r = esp_ota_write(s_wr_ota, s_wr_buf, s_wr_len);
+            break;
+        case NW_END:
+            r = esp_ota_end(s_wr_ota);
+            break;
+        case NW_SETBOOT:
+            r = esp_ota_set_boot_partition(s_wr_dst);
+            break;
+        case NW_ABORT:
+            r = esp_ota_abort(s_wr_ota);
+            break;
+        case NW_RESTART:
+            esp_restart();
+            break;
+        case NW_QUIT:
+            break;
+        }
+        s_wr_res = r;
+        xSemaphoreGive(s_wr_done);
+        if (op == NW_QUIT) {
+            vTaskDelete(NULL);
+        }
+    }
+}
+
+static esp_err_t wr_call(nu_wr_op_t op)
+{
+    s_wr_op = op;
+    xSemaphoreGive(s_wr_go);
+    xSemaphoreTake(s_wr_done, portMAX_DELAY);
+    return s_wr_res;
+}
+
 static void do_install(void)
 {
     const esp_partition_t *dst = esp_ota_get_next_update_partition(NULL);
@@ -428,14 +499,13 @@ static void do_install(void)
     }
     const int bufsz = 4096;
     uint8_t *buf = malloc(bufsz);
-    esp_ota_handle_t ota = 0;
     int ota_open = 0;
     int64_t done = 0;
     int ok = 0;
     int n = 0;
     esp_err_t e;
     if (!buf) {
-        snprintf(s_err, sizeof(s_err), TR("нет памяти", "no memory"));
+        snprintf(s_err, sizeof(s_err), TR("нет памяти (буфер)", "no memory (buffer)"));
         goto out;
     }
     n = read_full(c, buf, bufsz);
@@ -443,14 +513,17 @@ static void do_install(void)
         snprintf(s_err, sizeof(s_err), TR("это не файл обновления NecRadio", "not a NecRadio update file"));
         goto out;
     }
-    e = esp_ota_begin(dst, OTA_WITH_SEQUENTIAL_WRITES, &ota);
+    s_wr_dst = dst;
+    e = wr_call(NW_BEGIN);
     if (e != ESP_OK) {
         snprintf(s_err, sizeof(s_err), TR("начало OTA: %s", "OTA begin: %s"), esp_err_to_name(e));
         goto out;
     }
     ota_open = 1;
     while (n > 0) {
-        if (esp_ota_write(ota, buf, (size_t)n) != ESP_OK) {
+        s_wr_buf = buf;
+        s_wr_len = (size_t)n;
+        if (wr_call(NW_WRITE) != ESP_OK) {
             snprintf(s_err, sizeof(s_err), TR("ошибка записи OTA", "OTA write failed"));
             goto out;
         }
@@ -470,12 +543,12 @@ static void do_install(void)
         goto out;
     }
     ota_open = 0;
-    e = esp_ota_end(ota);
+    e = wr_call(NW_END);
     if (e != ESP_OK) {
         snprintf(s_err, sizeof(s_err), TR("проверка образа не прошла: %s", "image check failed: %s"), esp_err_to_name(e));
         goto out;
     }
-    e = esp_ota_set_boot_partition(dst);
+    e = wr_call(NW_SETBOOT);
     if (e != ESP_OK) {
         snprintf(s_err, sizeof(s_err), TR("выбор загрузки: %s", "set boot: %s"), esp_err_to_name(e));
         goto out;
@@ -483,7 +556,7 @@ static void do_install(void)
     ok = 1;
 out:
     if (ota_open) {
-        esp_ota_abort(ota);
+        wr_call(NW_ABORT);
     }
     free(buf);
     esp_http_client_close(c);
@@ -497,45 +570,38 @@ out:
     s_pct = 100;
     s_state = NU_DONE;
     vTaskDelay(pdMS_TO_TICKS(2500));  /* the page polls once more and shows "rebooting" */
-    esp_restart();
+    wr_call(NW_RESTART);              /* from the internal-stack task; does not return */
 }
 
-static volatile bool s_inst_running;
-
-static void install_task(void *arg)
-{
-    (void)arg;
-    do_install();  /* reboots on success */
-    s_inst_running = false;
-    vTaskDelete(NULL);
-}
-
-/* esp_ota_begin/write erase and program flash with the cache off: a task whose stack is
- * in PSRAM must not do that, so the install gets its own internal-RAM task. The worker
- * waits for it, so a check never runs in the middle of an install. */
+/* The worker (PSRAM stack) runs the download itself; a small internal-RAM task does
+ * the flash writes for it. A check never runs in the middle of an install because the
+ * same worker does both. */
 static void run_install(void)
 {
-    s_inst_running = true;
+    if (!s_wr_go) {
+        s_wr_go = xSemaphoreCreateBinary();
+        s_wr_done = xSemaphoreCreateBinary();
+    }
     /* the stream (TLS, HTTP and decoder buffers) holds internal RAM in pieces: stop it
-     * first, then give the heap a moment to merge before asking for the 6 KB stack */
+     * first, then give the heap a moment to merge before asking for the stack */
     player_stop();
     BaseType_t ok = pdFAIL;
-    for (int i = 0; i < 15 && ok != pdPASS; i++) {
-        vTaskDelay(pdMS_TO_TICKS(200));
-        ok = xTaskCreatePinnedToCore(install_task, "netinst", 6144, NULL, NR_PRIO_UI, NULL, NR_CORE_NET);
+    if (s_wr_go && s_wr_done) {
+        for (int i = 0; i < 15 && ok != pdPASS; i++) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            ok = xTaskCreatePinnedToCore(writer_task, "netinst", NU_WR_STACK, NULL, NR_PRIO_UI, NULL, NR_CORE_NET);
+        }
     }
     if (ok != pdPASS) {
-        ESP_LOGW(TAG, "install task: no internal RAM (free %u, largest %u)",
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-        s_inst_running = false;
-        snprintf(s_err, sizeof(s_err), TR("нет памяти", "no memory"));
+        unsigned fr = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        unsigned lg = (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        ESP_LOGW(TAG, "install task: no internal RAM (free %u, largest %u)", fr, lg);
+        snprintf(s_err, sizeof(s_err), TR("нет памяти (RAM %u, блок %u)", "no memory (RAM %u, block %u)"), fr, lg);
         s_state = NU_IDLE;
         return;
     }
-    while (s_inst_running) {
-        vTaskDelay(pdMS_TO_TICKS(200));
-    }
+    do_install();  /* reboots on success */
+    wr_call(NW_QUIT);
 }
 
 static void netupd_task(void *arg)

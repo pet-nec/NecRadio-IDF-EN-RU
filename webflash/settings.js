@@ -1,12 +1,12 @@
 /* Choices from the page, in the same shape flash.ps1 writes into kit_config.h,
  * turned into the kit blob the universal firmware reads back from NVS.
  *
- * JC3248 wiring is compiled into that image (QSPI panel, fixed pins). Only the
- * fitted-parts flags, language, USB host and the IR pin are stored for it.
- * The DevKit image reads pins, the SPI panel and those same flags from NVS.
+ * JC3248: the panel, touch, SD and speaker are compiled in. The header pins (encoder,
+ * external DAC, FM, BT UART, buttons, IR), the fitted-parts flags, language and USB
+ * host are stored. The DevKit image reads all pins, the SPI panel and the flags.
  */
 
-import { ACT, PIN_DEFS } from './pins.js';
+import { ACT, JC_PIN_DEFS, PIN_DEFS } from './pins.js';
 import { BOARD, KDISP, buildKitBlob } from './nvs.js';
 
 export const DISPLAYS = [
@@ -38,6 +38,10 @@ export function defaultChoices() {
     for (const d of PIN_DEFS) {
         pins[d.key] = d.def;
     }
+    const jcPins = {};
+    for (const d of JC_PIN_DEFS) {
+        jcPins[d.key] = d.def;
+    }
     return {
         lang: 'ru',
         board: 'jc3248',
@@ -59,6 +63,7 @@ export function defaultChoices() {
         erase: false,
         slow: false,
         pins,
+        jcPins,
     };
 }
 
@@ -95,13 +100,31 @@ function copyDevkitPins(ch) {
     return pins;
 }
 
+function jcPinValue(ch, key) {
+    const v = ch.jcPins ? ch.jcPins[key] : undefined;
+    if (v === undefined || v === null || v === '') {
+        return JC_PIN_DEFS.find((d) => d.key === key).def;
+    }
+    return v | 0;
+}
+
+function copyJcPins(ch) {
+    const pins = blankPins();
+    for (const d of JC_PIN_DEFS) {
+        if (d.blob) {
+            pins[d.blob] = jcPinValue(ch, d.key);
+        }
+    }
+    return pins;
+}
+
 export function kitSpecFromChoices(ch) {
     const jc = ch.board !== 'devkit';
     const display = DISPLAYS.find((d) => d.id === ch.display) || DISPLAYS[0];
     const acts = [0, 1, 2].map((i) => ACT[ch.acts[i]] ?? ACT.UI_RC_PREV);
     let irPin = -1;
     if (jc) {
-        irPin = ch.ir ? JC_IR_PIN : -1;
+        irPin = ch.ir ? jcPinValue(ch, 'IR_PIN') : -1;
     } else {
         /* flash.ps1 always writes IR_PIN on DevKit; IR_ENABLED is the flag. */
         irPin = ch.pins.IR_PIN | 0;
@@ -109,10 +132,12 @@ export function kitSpecFromChoices(ch) {
     return {
         board: jc ? BOARD.JC3248 : BOARD.DEVKIT,
         disp: jc ? KDISP.AXS15231B : display.kdisp,
-        pins: jc ? blankPins() : copyDevkitPins(ch),
-        hw_btn: jc ? [-1, -1, -1] : [ch.pins.HW_BTN1 | 0, ch.pins.HW_BTN2 | 0, ch.pins.HW_BTN3 | 0],
+        pins: jc ? copyJcPins(ch) : copyDevkitPins(ch),
+        hw_btn: jc
+            ? [jcPinValue(ch, 'HW_BTN1'), jcPinValue(ch, 'HW_BTN2'), jcPinValue(ch, 'HW_BTN3')]
+            : [ch.pins.HW_BTN1 | 0, ch.pins.HW_BTN2 | 0, ch.pins.HW_BTN3 | 0],
         hw_btn_act: acts,
-        hw_btn_count: jc ? 0 : Math.max(0, Math.min(3, ch.buttons | 0)),
+        hw_btn_count: Math.max(0, Math.min(3, ch.buttons | 0)),
         ir_pin: irPin,
         flags: {
             ext_dac: ch.dac ? 1 : 0,

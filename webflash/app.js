@@ -1,8 +1,8 @@
 import { ESPLoader, ESPRESSIF_VID, Transport } from './vendor/esptool-bundle.js';
 import { md5Hex } from './md5.js';
-import { ACTIONS, PIN_DEFS, RESERVED, validatePins } from './pins.js';
+import { ACTIONS, JC_PIN_DEFS, PIN_DEFS, boardPins, validatePins } from './pins.js';
 import { buildNvsPartition } from './nvs.js';
-import { DISPLAYS, JC_IR_PIN, defaultChoices, kitBlobFromChoices } from './settings.js';
+import { DISPLAYS, defaultChoices, kitBlobFromChoices } from './settings.js';
 
 const STORE = 'necradio-webflash-v1';
 const BT_TX = 43;
@@ -80,8 +80,8 @@ const STR = {
     yes: ['Да', 'Yes'],
     no: ['Нет', 'No'],
     dacJc: [
-        'JC3248: Нет — динамик на плате. Да — внешний ЦАП: BCLK 9, DOUT 14, LRC 46.',
-        'JC3248: No = speaker on the board. Yes = external DAC: BCLK 9, DOUT 14, LRC 46.',
+        'JC3248: Нет — динамик на плате. Да — внешний ЦАП, пины ниже (по умолчанию BCK 9, LCK 46, DIN 14).',
+        'JC3248: No = speaker on the board. Yes = external DAC, pins below (default BCK 9, LCK 46, DIN 14).',
     ],
     dacDv: [
         'DevKit: ЦАП один, BCK 41, LCK 42, DIN 40. «Да» и «Нет» звук не глушат.',
@@ -102,10 +102,9 @@ const STR = {
     extra: ['6. Кнопки и ИК', '6. Buttons and IR'],
     btnCount: ['Кнопок', 'Buttons'],
     ir: ['ИК-пульт NEC (VS1838)', 'NEC IR remote (VS1838)'],
-    irJc: ['ИК-пульт NEC (VS1838) на GPIO{gpio}', 'NEC IR remote (VS1838) on GPIO{gpio}'],
     btnHint: [
-        'Кнопки только на DevKit: между GPIO и GND, подтяжка внутренняя. На JC3248 ИК-приёмник сидит на GPIO44.',
-        'Buttons are DevKit only: between a GPIO and GND, internal pull-up. On JC3248 the IR receiver is on GPIO44.',
+        'Кнопки между GPIO и GND, подтяжка внутренняя. Пины кнопок и ИК-приёмника — в блоке пинов ниже. На JC3248 кнопка 1 по умолчанию — BOOT на плате (GPIO0).',
+        'Buttons go between a GPIO and GND, internal pull-up. Button and IR pins are in the pin block below. On JC3248 button 1 defaults to the BOOT key on the board (GPIO0).',
     ],
     fmI2s: ['FM-звук в ЦАП по I2S (RDA5807FP)', 'FM sound to the DAC via I2S (RDA5807FP)'],
     fmI2sHint: [
@@ -113,6 +112,25 @@ const STR = {
         'RDA5807FP only (the M has no I2S), DevKit only. Off = analog output, as on the RDA5807M.',
     ],
     pins: ['Пины DevKit (GPIO)', 'DevKit pins (GPIO)'],
+    jcPins: ['Пины JC3248 (GPIO)', 'JC3248 pins (GPIO)'],
+    jcNote: [
+        'Экран, тач, SD, подсветка и динамик разведены на плате, их пины не меняются. Меняются только пины на разъёмах.',
+        'Display, touch, SD, backlight and speaker are wired on the board and do not move. Only the header pins can change.',
+    ],
+    buildMerge: ['Собрать merge-bin (полная прошивка)', 'Build merge-bin (full image)'],
+    buildOta: ['Собрать bin для обновления', 'Build update bin'],
+    buildHint: [
+        'merge-bin — один файл с адреса 0x0 с настройками выше (Wi‑Fi на радио сотрётся), для esptool или другого прошивальщика. bin для обновления — для веб-интерфейса радио: пины, экран и язык радио берёт из своей памяти.',
+        'merge-bin is one file for address 0x0 with the options above (the radio Wi‑Fi is cleared), for esptool or another flasher. The update bin is for the radio web page: the radio keeps its own pins, display and language.',
+    ],
+    savedMerge: [
+        'Сохранён {name} ({size} МБ). Записывать с адреса 0x0. В нём настройки из формы, Wi‑Fi задаётся заново.',
+        'Saved {name} ({size} MB). Write it at address 0x0. It holds the options from the form; Wi‑Fi is set up again.',
+    ],
+    savedOta: [
+        'Сохранён {name}. Загрузите его в веб-интерфейсе радио (обновление прошивки файлом).',
+        'Saved {name}. Upload it on the radio web page (firmware update from a file).',
+    ],
     touch: ['Тач XPT2046', 'XPT2046 touch'],
     sd: ['SD-карта', 'SD card'],
     sdBus: ['SD на своей шине SPI', 'SD on its own SPI bus'],
@@ -259,6 +277,7 @@ function applyLang() {
         const block = PIN_BLOCKS.find((b) => b.id === title.dataset.block);
         if (block) title.textContent = block[lang];
     }
+    relabelJcPins();
     sync();
 }
 
@@ -277,6 +296,58 @@ const PIN_BLOCKS = [
     { id: 'sd', ru: 'SD', en: 'SD', keys: ['SD_CS'] },
     { id: 'sdbus', ru: 'SD своя шина SPI', en: 'SD own SPI bus', keys: ['SD_SCK', 'SD_MOSI', 'SD_MISO'] },
 ];
+
+const JC_PIN_BLOCKS = [
+    { id: 'encoder', ru: 'Энкодер', en: 'Encoder', keys: ['ENC_A', 'ENC_B', 'ENC_BTN'] },
+    { id: 'dac', ru: 'Внешний ЦАП', en: 'External DAC', keys: ['I2S_BCLK_EXT', 'I2S_LRC_EXT', 'I2S_DOUT_EXT'] },
+    { id: 'fm', ru: 'FM', en: 'FM', keys: ['FM_SDA', 'FM_SCL'] },
+    { id: 'bt', ru: 'BT', en: 'BT', keys: ['BT_UART_TX', 'BT_UART_RX'] },
+    { id: 'buttons', ru: 'Кнопки', en: 'Buttons', keys: ['HW_BTN1', 'HW_BTN2', 'HW_BTN3'] },
+    { id: 'ir', ru: 'ИК', en: 'IR', keys: ['IR_PIN'] },
+];
+
+function buildJcPins() {
+    const grid = $('jc-pin-grid');
+    const byKey = new Map(JC_PIN_DEFS.map((d) => [d.key, d]));
+    for (const block of JC_PIN_BLOCKS) {
+        const box = document.createElement('div');
+        box.className = 'pin-block';
+        box.dataset.block = block.id === 'dac' ? 'i2s' : block.id; /* colours as on DevKit */
+        const title = document.createElement('h3');
+        title.dataset.jcblock = block.id;
+        title.textContent = block[lang];
+        box.append(title);
+        for (const key of block.keys) {
+            const d = byKey.get(key);
+            const lab = document.createElement('label');
+            lab.className = 'pin';
+            lab.dataset.jcpin = d.key;
+            const span = document.createElement('span');
+            span.textContent = d[lang];
+            const input = document.createElement('input');
+            input.type = 'number';
+            input.min = '0';
+            input.max = '48';
+            input.step = '1';
+            input.id = `jcpin-${d.key}`;
+            input.value = String(d.def);
+            lab.append(span, input);
+            box.append(lab);
+        }
+        grid.append(box);
+    }
+}
+
+function relabelJcPins() {
+    for (const d of JC_PIN_DEFS) {
+        const lab = document.querySelector(`label[data-jcpin="${d.key}"] span`);
+        if (lab) lab.textContent = d[lang];
+    }
+    for (const title of document.querySelectorAll('h3[data-jcblock]')) {
+        const block = JC_PIN_BLOCKS.find((b) => b.id === title.dataset.jcblock);
+        if (block) title.textContent = block[lang];
+    }
+}
 
 function buildPins() {
     const grid = $('pin-grid');
@@ -361,12 +432,21 @@ function readForm() {
     for (const d of PIN_DEFS) {
         ch.pins[d.key] = Number($(`pin-${d.key}`).value);
     }
+    for (const d of JC_PIN_DEFS) {
+        ch.jcPins[d.key] = Number($(`jcpin-${d.key}`).value);
+    }
     return ch;
 }
 
 function writePins(pins) {
     for (const d of PIN_DEFS) {
         $(`pin-${d.key}`).value = String(pins[d.key]);
+    }
+}
+
+function writeJcPins(pins) {
+    for (const d of JC_PIN_DEFS) {
+        $(`jcpin-${d.key}`).value = String(pins[d.key] ?? d.def);
     }
 }
 
@@ -390,6 +470,8 @@ function writeForm(ch) {
     $('buttons').value = String(ch.buttons);
     rebuildSelects(ch.display, ch.acts);
     writePins(ch.pins);
+    writeJcPins(ch.jcPins || {});
+    relabelJcPins();
     for (const d of PIN_DEFS) {
         const lab = document.querySelector(`label[data-pin="${d.key}"] span`);
         if (lab) lab.textContent = d[lang];
@@ -401,18 +483,28 @@ function writeForm(ch) {
     sync();
 }
 
-function pinTitle(key) {
-    const d = PIN_DEFS.find((p) => p.key === key);
-    return d ? d[lang] : key;
-}
-
-function formatPinError(err) {
+function formatPinError(err, ch) {
+    const bp = boardPins(ch);
+    const pinTitle = (key) => {
+        const d = bp.defs.find((p) => p.key === key);
+        return d ? d[lang] : key;
+    };
     if (err.code === 'range') return fill('pinRange', { name: pinTitle(err.key), gpio: err.gpio });
     if (err.code === 'taken') {
-        const why = RESERVED[err.gpio] ? RESERVED[err.gpio][lang] : '';
+        const why = bp.reserved[err.gpio] ? bp.reserved[err.gpio][lang] : '';
         return fill('pinTaken', { name: pinTitle(err.key), gpio: err.gpio, why });
     }
     return fill('pinDup', { gpio: err.gpio, a: pinTitle(err.other), b: pinTitle(err.key) });
+}
+
+/* false (and the reason in the log) when the active pins clash */
+function checkPins(ch) {
+    const err = validatePins(ch);
+    if (!err) return true;
+    log(formatPinError(err, ch));
+    const input = $(`${boardPins(ch).prefix}${err.key}`);
+    if (input) input.focus();
+    return false;
 }
 
 function sync() {
@@ -432,9 +524,10 @@ function sync() {
     }
     const dv = ch.board === 'devkit';
     $('sec-pins').hidden = !dv;
+    $('sec-jcpins').hidden = dv;
     $('display').disabled = !dv;
     $('invert').disabled = !dv;
-    $('buttons').disabled = !dv;
+    $('buttons').disabled = false;
     $('fmI2s').disabled = !dv || !ch.fm;
     $('sdBus').disabled = !ch.sd;
     $('erase').disabled = ch.keep;
@@ -442,21 +535,27 @@ function sync() {
     $('usb-warn').hidden = !ch.usb;
     $('disp-note').textContent = dv ? L('dispDv') : L('dispJc');
     $('dac-note').textContent = dv ? L('dacDv') : L('dacJc');
-    $('ir-text').textContent = dv ? L('ir') : fill('irJc', { gpio: JC_IR_PIN });
+    $('ir-text').textContent = L('ir');
     for (let i = 0; i < 3; i++) {
-        $(`act${i}`).disabled = !dv || ch.buttons <= i;
+        $(`act${i}`).disabled = ch.buttons <= i;
     }
     const groups = {
         enc: ch.encoder, fm: ch.fm, bt: ch.bt,
         b1: ch.buttons >= 1, b2: ch.buttons >= 2, b3: ch.buttons >= 3,
         ir: ch.ir, fmi2s: ch.fm && ch.fmI2s, touch: ch.touch,
-        sd: ch.sd, sdbus: ch.sd && ch.sdBus,
+        sd: ch.sd, sdbus: ch.sd && ch.sdBus, dac: ch.dac,
     };
     for (const d of PIN_DEFS) {
         const on = !d.grp || !!groups[d.grp];
         const lab = document.querySelector(`label[data-pin="${d.key}"]`);
         lab.classList.toggle('off', !on);
         $(`pin-${d.key}`).disabled = !on;
+    }
+    for (const d of JC_PIN_DEFS) {
+        const on = !d.grp || !!groups[d.grp];
+        const lab = document.querySelector(`label[data-jcpin="${d.key}"]`);
+        lab.classList.toggle('off', !on);
+        $(`jcpin-${d.key}`).disabled = !on;
     }
     const panel = DISPLAYS.find((d) => d.id === ch.display);
     const head = dv
@@ -485,8 +584,9 @@ function loadChoices() {
         return base;
     }
     const pins = { ...base.pins, ...(saved.pins || {}) };
+    const jcPins = { ...base.jcPins, ...(saved.jcPins || {}) };
     const acts = Array.isArray(saved.acts) && saved.acts.length === 3 ? saved.acts : base.acts;
-    return { ...base, ...saved, pins, acts };
+    return { ...base, ...saved, pins, jcPins, acts };
 }
 
 async function sha256Hex(buf) {
@@ -516,6 +616,8 @@ async function fetchBin(url, name) {
 function setBusy(on) {
     busy = on;
     $('flash').disabled = on;
+    $('build-merge').disabled = on;
+    $('build-ota').disabled = on;
 }
 
 /* BT companion: a plain ESP32 with 4 MB flash. The merged Arduino image
@@ -607,11 +709,7 @@ async function flash() {
         await flashBt(ch);
         return;
     }
-    const err = validatePins(ch);
-    if (err) {
-        log(formatPinError(err));
-        const input = $(`pin-${err.key}`);
-        if (input) input.focus();
+    if (!checkPins(ch)) {
         return;
     }
     if (!navigator.serial) {
@@ -697,14 +795,13 @@ async function flash() {
     }
 }
 
-async function collectFiles(ch) {
+async function collectFiles(ch, withNvs = !ch.keep) {
     const off = manifest.offsets || {};
     if (!off.nvsSize || !off.otadataSize || !manifest.files) {
         throw new Error(L('notReady'));
     }
     const spec = manifest.files;
-    const boardKey = ch.board === 'devkit' ? 'devkit' : 'jc3248';
-    const key = ch.lang === 'en' ? `${boardKey}en` : boardKey;
+    const key = appKey(ch);
     const [boot, part, app, spiffs] = await Promise.all([
         fetchBin(spec.bootloader, 'bootloader'),
         fetchBin(spec.partition, 'partition'),
@@ -732,12 +829,91 @@ async function collectFiles(ch) {
         { data: app, address: off.app },
         { data: spiffs, address: off.spiffs },
     ];
-    if (!ch.keep) {
+    if (withNvs) {
         const nvs = buildNvsPartition(kitBlobFromChoices(ch), off.nvsSize);
         list.push({ data: nvs, address: off.nvs });
     }
     list.sort((a, b) => a.address - b.address);
     return { list, spiffs };
+}
+
+function appKey(ch) {
+    const boardKey = ch.board === 'devkit' ? 'devkit' : 'jc3248';
+    return ch.lang === 'en' ? `${boardKey}en` : boardKey;
+}
+
+function saveFile(data, name) {
+    const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/* What flash.ps1 "Собрать merge-bin" gives: one image for 0x0. Gaps are 0xFF, as in
+ * esptool merge_bin. The page images are universal, so the kit always goes into NVS
+ * (without it the radio would start on build defaults). */
+async function buildMerge() {
+    if (busy) return;
+    sync();
+    const ch = readForm();
+    if (ch.board === 'bt' || !checkPins(ch)) return;
+    if (!manifest.ready) {
+        log(L('notReady'));
+        return;
+    }
+    setBusy(true);
+    try {
+        const { list } = await collectFiles(ch, true);
+        let end = 0;
+        for (const f of list) end = Math.max(end, f.address + f.data.length);
+        const image = new Uint8Array(end);
+        image.fill(0xff);
+        for (const f of list) image.set(f.data, f.address);
+        const name = `NecRadio-${ch.board === 'devkit' ? 'devkit' : 'jc3248'}${ch.lang === 'en' ? '-en' : ''}-merged.bin`;
+        saveFile(image, name);
+        const msg = fill('savedMerge', { name, size: (end / 1048576).toFixed(1) });
+        log(msg);
+        $('summary').textContent = msg;
+    } catch (e) {
+        log(e && e.message ? e.message : String(e));
+    } finally {
+        setBusy(false);
+    }
+}
+
+/* What flash.ps1 "Собрать bin для обновления" gives: the universal update image for
+ * this board and language, under the release name the radio expects. */
+async function buildOta() {
+    if (busy) return;
+    sync();
+    const ch = readForm();
+    if (ch.board === 'bt') return;
+    if (!manifest.ready || !manifest.files) {
+        log(L('notReady'));
+        return;
+    }
+    setBusy(true);
+    try {
+        const key = appKey(ch);
+        const rel = manifest.files[key];
+        const app = await fetchBin(rel, key);
+        if (app[0] !== 0xe9) {
+            throw new Error(fill('badMagic', { name: key }));
+        }
+        const name = String(rel).split('/').pop() || `${key}.bin`;
+        saveFile(app, name);
+        const msg = fill('savedOta', { name });
+        log(msg);
+        $('summary').textContent = msg;
+    } catch (e) {
+        log(e && e.message ? e.message : String(e));
+    } finally {
+        setBusy(false);
+    }
 }
 
 async function loadManifest() {
@@ -755,6 +931,7 @@ async function loadManifest() {
 
 function main() {
     buildPins();
+    buildJcPins();
     if (!navigator.serial) $('no-serial').hidden = false;
     writeForm(loadChoices());
     $('cfg').addEventListener('change', (ev) => {
@@ -773,7 +950,13 @@ function main() {
         writePins(fresh.pins);
         sync();
     });
+    $('jc-pin-reset').addEventListener('click', () => {
+        writeJcPins(defaultChoices().jcPins);
+        sync();
+    });
     $('flash').addEventListener('click', () => { flash(); });
+    $('build-merge').addEventListener('click', () => { buildMerge(); });
+    $('build-ota').addEventListener('click', () => { buildOta(); });
     loadManifest();
 }
 

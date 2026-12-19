@@ -386,8 +386,29 @@ static int fetch_page(int offset)
     free(url);
     if (st != 200) {
         ESP_LOGW(TAG, "list: HTTP %d", st);
+        if (st < 0) {
+            free(body);
+            set_err(TR("Нет связи с Audius", "No connection to Audius"));
+            return -1;
+        }
+        /* the code (and Cloudflare's "error code: 1009" = country blocked) tells a
+         * regional block from a server fault, so users can report it */
+        int cf = 0;
+        const char *ec = body ? strstr(body, "error code: ") : NULL;
+        if (ec) {
+            cf = atoi(ec + 12);
+            ESP_LOGW(TAG, "Cloudflare error %d", cf);
+        }
         free(body);
-        set_err(st < 0 ? TR("Нет связи с Audius", "No connection to Audius") : TR("Audius недоступен", "Audius unavailable"));
+        char m[80];
+        if (cf == 1009) {
+            snprintf(m, sizeof(m), TR("Audius закрыт для вашей страны", "Audius is blocked in your country"));
+        } else if (cf > 0) {
+            snprintf(m, sizeof(m), TR("Audius недоступен (HTTP %d/%d)", "Audius unavailable (HTTP %d/%d)"), st, cf);
+        } else {
+            snprintf(m, sizeof(m), TR("Audius недоступен (HTTP %d)", "Audius unavailable (HTTP %d)"), st);
+        }
+        set_err(m);
         return -1;
     }
     cJSON *root = cJSON_Parse(body);

@@ -99,6 +99,56 @@ export const RESERVED = {
      * there, and the firmware leaves the LED line free when that button is fitted. */
 };
 
+/* JC3248: only the header pins move (defaults = board_jc3248.h). The panel, touch,
+ * SD slot, backlight and the onboard speaker are wired on the board. In the kit blob
+ * i2s_* hold the EXTERNAL DAC pins on this board. GPIO0 is the BOOT key on the board. */
+export const JC_PIN_DEFS = [
+    { key: 'ENC_A', blob: 'enc_a', grp: 'enc', def: 5, ru: 'Энкодер A', en: 'Encoder A' },
+    { key: 'ENC_B', blob: 'enc_b', grp: 'enc', def: 6, ru: 'Энкодер B', en: 'Encoder B' },
+    { key: 'ENC_BTN', blob: 'enc_btn', grp: 'enc', def: 7, ru: 'Энкодер SW', en: 'Encoder SW' },
+    { key: 'I2S_BCLK_EXT', blob: 'i2s_bclk', grp: 'dac', def: 9, ru: 'Внешн. ЦАП BCK', en: 'Ext. DAC BCK' },
+    { key: 'I2S_LRC_EXT', blob: 'i2s_lrc', grp: 'dac', def: 46, ru: 'Внешн. ЦАП LCK', en: 'Ext. DAC LCK' },
+    { key: 'I2S_DOUT_EXT', blob: 'i2s_dout', grp: 'dac', def: 14, ru: 'Внешн. ЦАП DIN', en: 'Ext. DAC DIN' },
+    { key: 'FM_SDA', blob: 'fm_sda', grp: 'fm', def: 15, ru: 'FM SDA', en: 'FM SDA' },
+    { key: 'FM_SCL', blob: 'fm_scl', grp: 'fm', def: 16, ru: 'FM SCL', en: 'FM SCL' },
+    { key: 'BT_UART_TX', blob: 'bt_tx', grp: 'bt', def: 17, ru: 'BT TX', en: 'BT TX' },
+    { key: 'BT_UART_RX', blob: 'bt_rx', grp: 'bt', def: 18, ru: 'BT RX', en: 'BT RX' },
+    { key: 'HW_BTN1', blob: null, grp: 'b1', def: 0, ru: 'Кнопка 1', en: 'Button 1' },
+    { key: 'HW_BTN2', blob: null, grp: 'b2', def: 43, ru: 'Кнопка 2', en: 'Button 2' },
+    { key: 'HW_BTN3', blob: null, grp: 'b3', def: 38, ru: 'Кнопка 3', en: 'Button 3' },
+    { key: 'IR_PIN', blob: null, grp: 'ir', def: 44, ru: 'ИК-приёмник', en: 'IR receiver' },
+];
+
+function jcUse(ru, en) {
+    return { ru, en };
+}
+
+/* GPIOs the JC3248 uses on the board (flash.ps1 $JcPinReserved) */
+export const JC_RESERVED = {
+    1: jcUse('подсветка', 'backlight'),
+    2: jcUse('динамик', 'speaker'),
+    41: jcUse('динамик', 'speaker'),
+    42: jcUse('динамик', 'speaker'),
+    3: jcUse('тач', 'touch'),
+    4: jcUse('тач', 'touch'),
+    8: jcUse('тач', 'touch'),
+    10: jcUse('SD', 'SD'),
+    11: jcUse('SD', 'SD'),
+    12: jcUse('SD', 'SD'),
+    13: jcUse('SD', 'SD'),
+    21: jcUse('экран', 'display'),
+    39: jcUse('экран', 'display'),
+    40: jcUse('экран', 'display'),
+    45: jcUse('экран', 'display'),
+    47: jcUse('экран', 'display'),
+    48: jcUse('экран', 'display'),
+    19: RESERVED[19],
+    20: RESERVED[20],
+};
+for (let g = 22; g <= 37; g++) {
+    JC_RESERVED[g] = RESERVED[g];
+}
+
 export function pinGroups(ch) {
     const n = ch.buttons | 0;
     return {
@@ -113,28 +163,41 @@ export function pinGroups(ch) {
         touch: !!ch.touch,
         sd: !!ch.sd,
         sdbus: !!ch.sd && !!ch.sdBus,
+        dac: !!ch.dac,
     };
+}
+
+/* pin list, reserved set and current values of the chosen board (null: no pin form) */
+export function boardPins(ch) {
+    if (ch.board === 'devkit') {
+        return { defs: PIN_DEFS, reserved: RESERVED, values: ch.pins || {}, prefix: 'pin-' };
+    }
+    if (ch.board === 'jc3248') {
+        return { defs: JC_PIN_DEFS, reserved: JC_RESERVED, values: ch.jcPins || {}, prefix: 'jcpin-' };
+    }
+    return null;
 }
 
 /* null when the active pins are usable, otherwise { code, key, gpio, other }. */
 export function validatePins(ch) {
-    if (ch.board !== 'devkit') {
+    const bp = boardPins(ch);
+    if (!bp) {
         return null;
     }
     const groups = pinGroups(ch);
     const used = new Map();
-    for (const d of PIN_DEFS) {
+    for (const d of bp.defs) {
         if (d.grp && !groups[d.grp]) {
             continue;
         }
-        const g = Number(ch.pins[d.key]);
+        const g = Number(bp.values[d.key]);
         if (d.none && g === -1) {
             continue;
         }
         if (!Number.isInteger(g) || g < 0 || g > 48) {
             return { code: 'range', key: d.key, gpio: g };
         }
-        if (Object.prototype.hasOwnProperty.call(RESERVED, g)) {
+        if (Object.prototype.hasOwnProperty.call(bp.reserved, g)) {
             return { code: 'taken', key: d.key, gpio: g };
         }
         if (used.has(g)) {
