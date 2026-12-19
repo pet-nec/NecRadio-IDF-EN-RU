@@ -1443,8 +1443,23 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 if ($LASTEXITCODE -ne 0) {
+    $code = $LASTEXITCODE
+    # the real cause is far above in the console: repeat the error lines from the build log
+    $logDir = Join-Path $PSScriptRoot 'build\log'
+    if (Test-Path -LiteralPath $logDir) {
+        $errs = Get-ChildItem -LiteralPath $logDir -File -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-Content -LiteralPath $_.FullName -Encoding UTF8 -ErrorAction SilentlyContinue } |
+            Where-Object { $_ -match 'error:|FAILED:|fatal error|undefined reference|No space left|Permission denied|being used by another process' -and $_ -notmatch 'ESP_ROM_ELF_DIR' } |
+            Select-Object -Unique -First 20
+        if ($errs) {
+            Write-Host ''
+            Write-Host (T 'Причина (из build\log):' 'Cause (from build\log):') -ForegroundColor Yellow
+            foreach ($l in $errs) { Write-Host ('  ' + $l) -ForegroundColor Yellow }
+        }
+    }
     Write-Host (T 'Сборка не удалась.' 'Build failed.') -ForegroundColor Red
-    exit $LASTEXITCODE
+    Write-Host (T 'Если в это время шла другая сборка этого проекта (VS Code, второе окно) — дождись её конца и запусти снова.' 'If another build of this project was running at the same time (VS Code, a second window), wait for it and run again.') -ForegroundColor Yellow
+    exit $code
 }
 
 if ($picked.Job -eq 'merge') {

@@ -86,7 +86,7 @@ typedef struct {
     const char *weekday;
     const char *alarm;
     const uint16_t *logo_pix;
-    int ya_logo; /* 1 Yandex Music, 2 Audius plays: its sign instead of the station logo */
+    int ya_logo; /* 1 Yandex Music, 2 Audius, 3 Jamendo plays: its sign instead of the station logo */
     int weather_fetched;
     int weather_code;
     float weather_temp;
@@ -131,6 +131,8 @@ void display_draw_script(int x, int y_baseline, uint16_t color, const char *s);
 void display_draw_script_pct(int x, int y_baseline, uint16_t color, const char *s, int pct);
 int display_script_width_pct(const char *s, int pct);
 int display_logisoso_width(const char *s);
+void display_draw_logisoso_pct(int x, int y_baseline, uint16_t color, const char *s, int pct);
+int display_logisoso_width_pct(const char *s, int pct);
 int display_logisoso_center_x(const char *s, int canvas_w);
 int display_logisoso_height(void);
 int display_logisoso_ascent(void);
@@ -217,8 +219,8 @@ typedef struct {
     const uint16_t *cover; /* COVER_SIDE x COVER_SIDE RGB565, NULL = placeholder */
     int cover_side;
     int volume;            /* 0..100 */
-    int service;           /* 0 Yandex, 1 Audius (same screen, own header and sign) */
-    const char *wave_label; /* Audius: genre / list on the big button */
+    int service;           /* 0 Yandex, 1 Audius, 2 Jamendo (same screen, own header and sign) */
+    const char *wave_label; /* Audius / Jamendo: genre / list on the big button */
 } display_ya_info_t;
 
 void display_draw_ya(const display_ya_info_t *info);

@@ -8,6 +8,7 @@
 #include "dlna.h"
 #include "yamusic.h"
 #include "audius.h"
+#include "jamendo.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -54,6 +55,7 @@ typedef enum {
     UI_BT,
     UI_YA,
     UI_AU,
+    UI_JA,
     UI_CLOCK,
     UI_WEATHER,
     UI_SEARCH,
@@ -61,14 +63,14 @@ typedef enum {
 } ui_mode_t;
 
 static const ui_mode_t k_all_tabs[] = {
-    UI_MAIN, UI_LIST, UI_SD, UI_DLNA, UI_FM, UI_BT, UI_YA, UI_AU, UI_CLOCK, UI_WEATHER, UI_SEARCH
+    UI_MAIN, UI_LIST, UI_SD, UI_DLNA, UI_FM, UI_BT, UI_YA, UI_AU, UI_JA, UI_CLOCK, UI_WEATHER, UI_SEARCH
 };
 /* both languages: TR() is a run-time choice, not usable in a static table */
 static const char *k_tab_lab_ru[] = {
-    "ПЛЕЕР", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "ЯНДЕКС", "AUDIUS", "ЧАСЫ", "ПОГОДА", "ПОИСК"
+    "ПЛЕЕР", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "ЯНДЕКС", "AUDIUS", "JAMENDO", "ЧАСЫ", "ПОГОДА", "ПОИСК"
 };
 static const char *k_tab_lab_en[] = {
-    "PLAYER", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "YANDEX", "AUDIUS", "CLOCK", "WX", "FIND"
+    "PLAYER", "NecRadio", "SD-USB", "DLNA", "FM", "BT", "YANDEX", "AUDIUS", "JAMENDO", "CLOCK", "WX", "FIND"
 };
 enum { TAB_ALL_N = sizeof(k_all_tabs) / sizeof(k_all_tabs[0]) };
 
@@ -377,6 +379,7 @@ static void enter_mode(ui_mode_t m)
 void ui_enter_bt(void) { enter_mode(UI_BT); }
 void ui_enter_ya(void) { enter_mode(UI_YA); }
 void ui_enter_au(void) { enter_mode(UI_AU); }
+void ui_enter_ja(void) { enter_mode(UI_JA); }
 void ui_enter_fm(void) { enter_mode(UI_FM); }
 void ui_enter_dlna(void) { enter_mode(UI_DLNA); }
 void ui_enter_weather(void) { enter_mode(UI_WEATHER); }
@@ -958,6 +961,8 @@ static const char *main_headline(void)
         return TR("Яндекс Музыка", "Yandex Music");
     case SRC_AUDIUS:
         return "Audius";
+    case SRC_JAMENDO:
+        return "Jamendo";
     default:
         return stations_name(stations_current());
     }
@@ -1042,7 +1047,8 @@ static int main_track_progress(void)
     case SRC_SD:
     case SRC_DLNA:
     case SRC_YANDEX:
-    case SRC_AUDIUS: {
+    case SRC_AUDIUS:
+    case SRC_JAMENDO: {
         int pos = 0, dur = 0, pm = -1;
         if (!player_track_pos(&pos, &dur, &pm)) {
             return 0;
@@ -1102,7 +1108,7 @@ static void draw_main(void)
         .alarm = alarm,
         /* station logo only for internet radio: not over FM / BT / SD-USB / DLNA */
         .logo_pix = (player_source() == SRC_STREAM && !fm_is_on() && !bt_playing()) ? logo_pixels() : NULL,
-        .ya_logo = player_source() == SRC_YANDEX ? 1 : (player_source() == SRC_AUDIUS ? 2 : 0),
+        .ya_logo = player_source() == SRC_YANDEX ? 1 : player_source() == SRC_AUDIUS ? 2 : player_source() == SRC_JAMENDO ? 3 : 0,
         .weather_fetched = wx.fetched,
         .weather_code = wx.code,
         .weather_temp = wx.temp,
@@ -1215,6 +1221,30 @@ static void draw_au(void)
         .volume = player_volume(),
         .service = 1,
         .wave_label = au_mode_label(),
+    };
+    display_draw_ya(&info);
+}
+
+static void draw_ja(void)
+{
+    int pos = 0, dur = 0, pm = -1;
+    int progress = -1;
+    const bool mine = player_source() == SRC_JAMENDO;
+    if (mine && player_track_pos(&pos, &dur, &pm)) {
+        progress = dur > 0 ? (int)((int64_t)pos * 1000 / dur) : (pm >= 0 ? pm : -1);
+    }
+    display_ya_info_t info = {
+        .pwr_on = mine && (player_is_playing() || player_is_paused()),
+        .playing = ja_playing(),
+        .progress = progress,
+        .status = ja_status_text(),
+        .artist = mine ? player_artist() : "",
+        .title = mine ? player_title() : "",
+        .cover = mine ? logo_cover_pixels() : NULL,
+        .cover_side = logo_cover_side(),
+        .volume = player_volume(),
+        .service = 2,
+        .wave_label = ja_mode_label(),
     };
     display_draw_ya(&info);
 }
@@ -2247,6 +2277,7 @@ void ui_draw_now(void)
     case UI_BT: draw_bt(); break;
     case UI_YA: draw_ya(); break;
     case UI_AU: draw_au(); break;
+    case UI_JA: draw_ja(); break;
     case UI_FM: draw_fm(); break;
     case UI_DLNA: draw_dlna(); break;
     case UI_WEATHER: draw_weather(1); break;
@@ -2478,6 +2509,27 @@ static int hit_au(int x, int y)
     case 3: au_pp(); return 1;
     case 4: au_stop(); return 1;
     case 5: au_next(); return 1;
+    case 6: player_set_volume(player_volume() - 5); return 1;
+    case 7: player_set_volume(player_volume() + 5); return 1;
+    case 8: player_set_volume(((x - VOL_BAR_X) * 100) / VOL_BAR_W); return 1;
+    default: break;
+    }
+    return hit_nav(x, y);
+}
+
+static int hit_ja(int x, int y)
+{
+    if (y >= SRC_PWR_Y && y < SRC_PWR_Y + SRC_PWR_H && x >= SRC_PWR_X && x < SRC_PWR_X + SRC_PWR_W) {
+        bool on = player_source() == SRC_JAMENDO && (player_is_playing() || player_is_paused());
+        player_source_power(SRC_JAMENDO, !on);
+        return 1;
+    }
+    switch (display_ya_hit(x, y)) {
+    case 1: ja_genre_next(); return 1; /* genre after genre, then the favourites */
+    case 2: ja_prev(); return 1;
+    case 3: ja_pp(); return 1;
+    case 4: ja_stop(); return 1;
+    case 5: ja_next(); return 1;
     case 6: player_set_volume(player_volume() - 5); return 1;
     case 7: player_set_volume(player_volume() + 5); return 1;
     case 8: player_set_volume(((x - VOL_BAR_X) * 100) / VOL_BAR_W); return 1;
@@ -2942,6 +2994,7 @@ int ui_on_tap(int x, int y)
     case UI_BT: used = hit_bt(x, y); break;
     case UI_YA: used = hit_ya(x, y); break;
     case UI_AU: used = hit_au(x, y); break;
+    case UI_JA: used = hit_ja(x, y); break;
     case UI_FM: used = hit_fm(x, y); break;
     case UI_DLNA: used = hit_dlna(x, y); break;
     case UI_WEATHER: used = hit_weather(x, y); break;
@@ -3141,6 +3194,10 @@ static void main_skip(int dir)
         (dir > 0 ? au_next() : au_prev());
         return;
     }
+    if (src == SRC_JAMENDO) {
+        (dir > 0 ? ja_next() : ja_prev());
+        return;
+    }
     if (src == SRC_BT) {
         if (!bt_is_on()) {
             bt_link_start();
@@ -3192,6 +3249,10 @@ static void main_browse(int dir)
     }
     if (src == SRC_AUDIUS) {
         (dir > 0 ? au_next() : au_prev());
+        return;
+    }
+    if (src == SRC_JAMENDO) {
+        (dir > 0 ? ja_next() : ja_prev());
         return;
     }
     if (src == SRC_BT) {
@@ -3246,6 +3307,10 @@ static void main_browse_play(void)
         au_pp();
         return;
     }
+    if (src == SRC_JAMENDO) {
+        ja_pp();
+        return;
+    }
     if (src == SRC_BT) {
         return;
     }
@@ -3286,6 +3351,10 @@ static void main_pp(void)
     }
     if (src == SRC_AUDIUS) {
         au_pp();
+        return;
+    }
+    if (src == SRC_JAMENDO) {
+        ja_pp();
         return;
     }
     if (src == SRC_BT) {
@@ -3339,6 +3408,10 @@ static void main_stop(void)
     }
     if (player_source() == SRC_AUDIUS) {
         au_stop();
+        return;
+    }
+    if (player_source() == SRC_JAMENDO) {
+        ja_stop();
         return;
     }
     if (player_source() == SRC_BT) {
@@ -3454,6 +3527,7 @@ static void handle_enc_turn(int step)
         break;
     case UI_YA:
     case UI_AU:
+    case UI_JA:
         enc_vol(step);
         break;
     case UI_BT:
@@ -3678,6 +3752,15 @@ static void handle_enc_clicks(int n)
             au_next();
         } else if (n == 3) {
             au_genre_next();
+        }
+        break;
+    case UI_JA:
+        if (n == 1) {
+            ja_pp();
+        } else if (n == 2) {
+            ja_next();
+        } else if (n == 3) {
+            ja_genre_next();
         }
         break;
     case UI_BT:
@@ -4099,6 +4182,8 @@ static void handle_ir_cmd(void)
             enter_mode(UI_YA);
         } else if (!strcmp(n, "audius")) {
             enter_mode(UI_AU);
+        } else if (!strcmp(n, "jamendo")) {
+            enter_mode(UI_JA);
         } else if (!strcmp(n, "clock")) {
             enter_mode(UI_CLOCK);
         } else if (!strcmp(n, "weather")) {
@@ -4125,6 +4210,8 @@ static void handle_ir_cmd(void)
             player_source_power(SRC_YANDEX, true);
         } else if (!strcmp(s, "audius")) {
             player_source_power(SRC_AUDIUS, true);
+        } else if (!strcmp(s, "jamendo")) {
+            player_source_power(SRC_JAMENDO, true);
         }
         s_need_draw = 1;
         return;
@@ -4187,7 +4274,7 @@ static void ui_follow_source(void)
     }
     if ((s_mode == UI_FM && src != SRC_FM) || (s_mode == UI_BT && src != SRC_BT) ||
         (s_mode == UI_DLNA && src != SRC_DLNA) || (s_mode == UI_YA && src != SRC_YANDEX) ||
-        (s_mode == UI_AU && src != SRC_AUDIUS)) {
+        (s_mode == UI_AU && src != SRC_AUDIUS) || (s_mode == UI_JA && src != SRC_JAMENDO)) {
         go_home();
     }
 }
@@ -4339,7 +4426,7 @@ static void ui_task(void *arg)
             display_refresh_time(tbuf, dbuf, wday, ip,
                                  player_is_playing() && player_source() != SRC_FM && player_source() != SRC_BT,
                                  player_buffer_percent(), media);
-        } else if ((s_mode == UI_YA || s_mode == UI_AU) && !s_touch_hold && sec >= 0 && sec != last_sec) {
+        } else if ((s_mode == UI_YA || s_mode == UI_AU || s_mode == UI_JA) && !s_touch_hold && sec >= 0 && sec != last_sec) {
             last_sec = sec;  /* status, track and progress come from HA / the stream */
             ui_draw_now();
         } else if (s_mode == UI_WEATHER && !s_touch_hold &&

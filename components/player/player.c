@@ -96,12 +96,18 @@ void __attribute__((weak)) ya_stream_failed(int code) { (void)code; }
 void __attribute__((weak)) au_power(bool on) { (void)on; }
 void __attribute__((weak)) au_track_eof(void) {}
 void __attribute__((weak)) au_stream_failed(int code) { (void)code; }
+/* jamendo.c: the same for the Jamendo source */
+void __attribute__((weak)) ja_power(bool on) { (void)on; }
+void __attribute__((weak)) ja_track_eof(void) {}
+void __attribute__((weak)) ja_stream_failed(int code) { (void)code; }
 /* sources that play a queue of whole tracks (size known, Range resume, EOF = next) */
-#define TRACK_SRC(s) ((s) == SRC_YANDEX || (s) == SRC_AUDIUS)
+#define TRACK_SRC(s) ((s) == SRC_YANDEX || (s) == SRC_AUDIUS || (s) == SRC_JAMENDO)
 static void track_src_eof(void)
 {
     if (s_src == SRC_AUDIUS) {
         au_track_eof();
+    } else if (s_src == SRC_JAMENDO) {
+        ja_track_eof();
     } else {
         ya_track_eof();
     }
@@ -110,6 +116,8 @@ static void track_src_failed(int code)
 {
     if (s_src == SRC_AUDIUS) {
         au_stream_failed(code);
+    } else if (s_src == SRC_JAMENDO) {
+        ja_stream_failed(code);
     } else {
         ya_stream_failed(code);
     }
@@ -3775,6 +3783,18 @@ uint32_t player_play_yandex(const char *url, const char *title, const char *arti
     return s_gen;
 }
 
+uint32_t player_play_jamendo(const char *url, const char *title, const char *artist)
+{
+    play_http_src(url, SRC_JAMENDO);
+    if (title && title[0]) {
+        strlcpy(s_title, title, sizeof(s_title));
+    }
+    if (artist && artist[0]) {
+        strlcpy(s_artist, artist, sizeof(s_artist));
+    }
+    return s_gen;
+}
+
 uint32_t player_play_audius(const char *url, const char *title, const char *artist)
 {
     play_http_src(url, SRC_AUDIUS);
@@ -3966,6 +3986,10 @@ void player_source_power(play_source_t src, bool on)
             au_power(false);
             return;
         }
+        if (src == SRC_JAMENDO) {
+            ja_power(false);
+            return;
+        }
         if (s_src == src) {
             player_stop();
         }
@@ -4021,6 +4045,10 @@ void player_source_power(play_source_t src, bool on)
     }
     if (src == SRC_AUDIUS) {
         au_power(true);
+        return;
+    }
+    if (src == SRC_JAMENDO) {
+        ja_power(true);
         return;
     }
     if (src == SRC_BT) {
@@ -4153,7 +4181,7 @@ void player_boot_resume(bool autoplay, play_source_t autoplay_src, int autoplay_
         return;
     }
     ESP_LOGI(TAG, "boot %s source=%d", autoplay ? "autoplay" : "resume", (int)src);
-    if (src == SRC_FM || src == SRC_BT || src == SRC_YANDEX || src == SRC_AUDIUS) {
+    if (src == SRC_FM || src == SRC_BT || src == SRC_YANDEX || src == SRC_AUDIUS || src == SRC_JAMENDO) {
         player_source_power(src, true);  /* Yandex: asks HA again once MQTT is up */
         return;
     }

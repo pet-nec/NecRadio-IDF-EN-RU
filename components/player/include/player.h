@@ -18,6 +18,8 @@ uint32_t player_play_renderer(const char *url, const char *title, const char *ar
 uint32_t player_play_yandex(const char *url, const char *title, const char *artist);
 /* Audius track as SRC_AUDIUS; au_track_eof() when it has played */
 uint32_t player_play_audius(const char *url, const char *title, const char *artist);
+/* Jamendo track as SRC_JAMENDO; ja_track_eof() when it has played */
+uint32_t player_play_jamendo(const char *url, const char *title, const char *artist);
 uint32_t player_gen(void);
 /* SD / DLNA pipeline held by player_pause() */
 bool player_is_paused(void);

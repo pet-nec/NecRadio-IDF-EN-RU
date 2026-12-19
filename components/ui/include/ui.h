@@ -9,6 +9,7 @@ void ui_start_setup_ap(void);
 void ui_enter_bt(void);
 void ui_enter_ya(void);
 void ui_enter_au(void);
+void ui_enter_ja(void);
 void ui_enter_fm(void);
 void ui_enter_dlna(void);
 void ui_enter_weather(void);

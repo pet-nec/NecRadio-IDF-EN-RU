@@ -26,6 +26,7 @@ idf_component_register(
         dlna
         yamusic
         audius
+        jamendo
         app_update
         esp_app_format
         esp_timer

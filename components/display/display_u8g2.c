@@ -228,6 +228,41 @@ int display_logisoso_width(const char *s)
     return w;
 }
 
+/* logisoso58 scaled to pct % (tiny panels: the clock has to fit the width) */
+void display_draw_logisoso_pct(int x, int y_baseline, uint16_t color, const char *s, int pct)
+{
+    if (!s) {
+        return;
+    }
+    if (pct < 1) {
+        pct = 1;
+    }
+    scale_set(pct, 100);
+    u8_bind(u8g2_font_logisoso58_tr);
+    for (; *s; s++) {
+        x += glyph_advance((unsigned char)*s, 1, x, y_baseline, color);
+    }
+    scale_set(1, 1);
+}
+
+int display_logisoso_width_pct(const char *s, int pct)
+{
+    if (!s) {
+        return 0;
+    }
+    if (pct < 1) {
+        pct = 1;
+    }
+    scale_set(pct, 100);
+    u8_bind(u8g2_font_logisoso58_tr);
+    int w = 0;
+    for (; *s; s++) {
+        w += glyph_advance((unsigned char)*s, 0, 0, 0, 0);
+    }
+    scale_set(1, 1);
+    return w;
+}
+
 int display_logisoso_center_x(const char *s, int canvas_w)
 {
     if (!s || !s[0]) {

@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include <math.h>
 #include <string.h>
 
 #if defined(PANEL_SPI)
@@ -510,9 +511,108 @@ esp_err_t display_spi_start(spi_device_handle_t *out)
     return ESP_OK;
 }
 
+/* ST7735 160x128: the UI is drawn on a 320x256 canvas (kit_cfg.c), the layout of the
+ * 320x240 panels, and every 2x2 block becomes one panel pixel. The average is taken in
+ * linear light, so thin light text on the dark wallpaper keeps its brightness. */
+static int fb_half(void)
+{
+    int pw = (GFX_ROTATION & 1) ? LCD_NATIVE_H : LCD_NATIVE_W;
+    return pw > 0 && TFT_W >= 2 * pw;
+}
+
+static uint16_t s_lin5[32];
+static uint16_t s_lin6[64];   /* channel -> linear 0..4095 */
+static uint8_t s_gam5[1024];
+static uint8_t s_gam6[1024];  /* (sum of 4 linear) >> 4 -> channel */
+static int s_lut_ok;
+
+static void half_lut(void)
+{
+    if (s_lut_ok) {
+        return;
+    }
+    for (int i = 0; i < 32; i++) {
+        s_lin5[i] = (uint16_t)(powf((float)i / 31.0f, 2.2f) * 4095.0f + 0.5f);
+    }
+    for (int i = 0; i < 64; i++) {
+        s_lin6[i] = (uint16_t)(powf((float)i / 63.0f, 2.2f) * 4095.0f + 0.5f);
+    }
+    for (int i = 0; i < 1024; i++) {
+        float v = (float)(i * 4 + 2) / 4095.0f;
+        if (v > 1.0f) {
+            v = 1.0f;
+        }
+        float g = powf(v, 1.0f / 2.2f);
+        s_gam5[i] = (uint8_t)(g * 31.0f + 0.5f);
+        s_gam6[i] = (uint8_t)(g * 63.0f + 0.5f);
+    }
+    s_lut_ok = 1;
+}
+
+static inline uint16_t half_px(const uint16_t *r0, const uint16_t *r1)
+{
+    uint16_t a = r0[0], b = r0[1], c = r1[0], d = r1[1];
+    if (a == b && a == c && a == d) {
+        return a;
+    }
+    int r = s_lin5[a >> 11] + s_lin5[b >> 11] + s_lin5[c >> 11] + s_lin5[d >> 11];
+    int g = s_lin6[(a >> 5) & 63] + s_lin6[(b >> 5) & 63] + s_lin6[(c >> 5) & 63] + s_lin6[(d >> 5) & 63];
+    int bl = s_lin5[a & 31] + s_lin5[b & 31] + s_lin5[c & 31] + s_lin5[d & 31];
+    return (uint16_t)((s_gam5[r >> 4] << 11) | (s_gam6[g >> 4] << 5) | s_gam5[bl >> 4]);
+}
+
+/* canvas rectangle (x, y, w, h) -> panel pixels x/2 .. (x+w-1)/2, same for y */
+static void half_send(spi_device_handle_t spi, const uint16_t *fb, int fb_w, int x, int y, int w, int h)
+{
+    half_lut();
+    int px0 = x / 2, py0 = y / 2;
+    int px1 = (x + w - 1) / 2, py1 = (y + h - 1) / 2;
+    int pw = px1 - px0 + 1, ph = py1 - py0 + 1;
+    uint8_t caset[] = {(uint8_t)(px0 >> 8), (uint8_t)px0, (uint8_t)(px1 >> 8), (uint8_t)px1};
+    uint8_t raset[] = {(uint8_t)(py0 >> 8), (uint8_t)py0, (uint8_t)(py1 >> 8), (uint8_t)py1};
+    cmdn(spi, 0x2A, caset, 4);
+    cmdn(spi, 0x2B, raset, 4);
+
+    uint8_t ramwr = 0x2C;
+    cs_begin(spi);
+    wr(spi, 0, &ramwr, 8);
+    int per = (TFT_W * SPI_ROWS) / pw;  /* panel rows that fit the DMA stripe */
+    if (per < 1) {
+        per = 1;
+    }
+    for (int r = 0; r < ph; r += per) {
+        int rows = per;
+        if (r + rows > ph) {
+            rows = ph - r;
+        }
+        uint8_t *d8 = s_be;
+        uint16_t *d16 = (uint16_t *)s_be;
+        for (int k = 0; k < rows; k++) {
+            const uint16_t *s0 = fb + (size_t)(2 * (py0 + r + k)) * (size_t)fb_w + 2 * px0;
+            const uint16_t *s1 = s0 + fb_w;
+            for (int i = 0; i < pw; i++) {
+                uint16_t c = half_px(s0 + 2 * i, s1 + 2 * i);
+                if (KIT_PANEL_18BIT) {
+                    *d8++ = (uint8_t)((c & 0xF800) >> 8);
+                    *d8++ = (uint8_t)((c & 0x07E0) >> 3);
+                    *d8++ = (uint8_t)(c << 3);
+                } else {
+                    *d16++ = (uint16_t)((c << 8) | (c >> 8));
+                }
+            }
+        }
+        wr(spi, 1, s_be, rows * pw * (KIT_PANEL_18BIT ? 24 : 16));
+    }
+    cs_end(spi);
+}
+
 void display_spi_flush(spi_device_handle_t spi, const uint16_t *fb, int w, int h)
 {
     if (!spi || !fb || !s_be || w <= 0 || h <= 0) {
+        return;
+    }
+    if (fb_half()) {
+        half_send(spi, fb, w, 0, 0, w & ~1, h & ~1);
         return;
     }
     uint8_t caset[] = {0x00, 0x00, (uint8_t)((w - 1) >> 8), (uint8_t)(w - 1)};
@@ -558,6 +658,10 @@ void display_spi_flush(spi_device_handle_t spi, const uint16_t *fb, int w, int h
 void display_spi_flush_rect(spi_device_handle_t spi, const uint16_t *fb, int fb_w, int x, int y, int w, int h)
 {
     if (!spi || !fb || !s_be || w <= 0 || h <= 0) {
+        return;
+    }
+    if (fb_half()) {
+        half_send(spi, fb, fb_w, x, y, w, h);
         return;
     }
     int x1 = x + w - 1;

@@ -1303,6 +1303,39 @@ static void ya_logo(int x, int y)
     ya_logo_draw(k_ya_logo, YA_LOGO_N, x, y);
 }
 
+/* Jamendo sign: a coral ring with a dot in the middle, n x n at (x, y) */
+#define JA_LOGO_COL 0xFA8A
+static void ja_logo_draw(int x, int y, int n)
+{
+    if (!s_fb || n < 6) {
+        return;
+    }
+    const int r = n / 2;
+    const int t = n / 6 > 2 ? n / 6 : 2; /* ring thickness */
+    const int ri = r - t;
+    const int rd = n / 7 > 1 ? n / 7 : 1; /* the dot */
+    for (int j = 0; j < n; j++) {
+        int py = y + j;
+        if (py < 0 || py >= s_h) {
+            continue;
+        }
+        int dy = 2 * j + 1 - n; /* doubled offsets: the centre falls between pixels */
+        for (int i = 0; i < n; i++) {
+            int px = x + i;
+            if (px < 0 || px >= s_w) {
+                continue;
+            }
+            int dx = 2 * i + 1 - n;
+            int d2 = dx * dx + dy * dy;
+            bool ring = d2 <= 4 * r * r && d2 >= 4 * ri * ri;
+            bool dot = d2 <= 4 * rd * rd;
+            if (ring || dot) {
+                s_fb[(size_t)py * (size_t)s_w + (size_t)px] = JA_LOGO_COL;
+            }
+        }
+    }
+}
+
 /* Audius sign: a purple triangle ring, n x n at (x, y) */
 #define AU_LOGO_COL 0xC87C
 static void au_logo_draw(int x, int y, int n)
@@ -1404,10 +1437,14 @@ static const uint8_t k_ya_logo_big[968] = {
 
 static void paint_station_logo(void)
 {
-    if (s_ya_main == 2) {
+    if (s_ya_main == 2 || s_ya_main == 3) {
         restore_rows(LOGO_Y, LOGO_HEIGHT, LOGO_X, LOGO_X + LOGO_WIDTH);
-        au_logo_draw(LOGO_X + (LOGO_WIDTH - YA_LOGO_BIG_N) / 2, LOGO_Y + (LOGO_HEIGHT - YA_LOGO_BIG_N) / 2,
-                     YA_LOGO_BIG_N);
+        int lx = LOGO_X + (LOGO_WIDTH - YA_LOGO_BIG_N) / 2, ly = LOGO_Y + (LOGO_HEIGHT - YA_LOGO_BIG_N) / 2;
+        if (s_ya_main == 3) {
+            ja_logo_draw(lx, ly, YA_LOGO_BIG_N);
+        } else {
+            au_logo_draw(lx, ly, YA_LOGO_BIG_N);
+        }
         return;
     }
     if (s_ya_main) {
@@ -2606,9 +2643,12 @@ void display_draw_ya(const display_ya_info_t *info)
         xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
     }
     display_fill_bg();
-    const char *hdr = info->service ? "Audius" : TR("Яндекс", "Yandex");
+    const char *hdr = info->service == 2 ? "Jamendo" : info->service ? "Audius" : TR("Яндекс", "Yandex");
     display_draw_utf8_ex(10, 30, COL_TEXT, hdr, 2);
-    if (info->service) {
+    if (info->service == 2) {
+        ja_logo_draw(10 + display_utf8_width_ex(hdr, 2) + UX(8) + 25, SRC_PWR_Y + SRC_PWR_H / 2 - YA_LOGO_N / 2,
+                     YA_LOGO_N);
+    } else if (info->service) {
         au_logo_draw(10 + display_utf8_width_ex(hdr, 2) + UX(8) + 25, SRC_PWR_Y + SRC_PWR_H / 2 - YA_LOGO_N / 2,
                      YA_LOGO_N);
     } else {
@@ -2626,7 +2666,7 @@ void display_draw_ya(const display_ya_info_t *info)
     } else {
         display_fill_rect(cx, cy, cs, cs, COL_MUTED);
         display_fill_rect(cx + 2, cy + 2, cs - 4, cs - 4, 0x10A2);
-        const char *ph = info->service ? "A" : "Y";
+        const char *ph = info->service == 2 ? "J" : info->service ? "A" : "Y";
         int nw = display_utf8_width_ex(ph, 2);
         display_draw_utf8_ex(cx + (cs - nw) / 2, cy + cs / 2 + 8, COL_MUTED, ph, 2);
     }
@@ -3670,12 +3710,28 @@ void display_draw_saver_clock(const char *time, const char *weekday, const char 
         display_draw_utf8_ex(8, foot, COL_ACCENT, weekday, sc);
     }
     if (time && time[0]) {
+        /* full size where it fits; tiny panels (ST7735 160x128) scale it down so
+         * HH:MM:SS is not cut at the right edge */
+        int pct = 100;
         int tw = display_logisoso_width(time);
+        int room = s_w - 8;
+        if (tw > room && tw > 0) {
+            pct = room * 100 / tw;
+            tw = display_logisoso_width_pct(time, pct);
+            while (pct > 10 && tw > room) {
+                pct -= 2;
+                tw = display_logisoso_width_pct(time, pct);
+            }
+        }
         int x = (s_w - tw) / 2;
         if (x < 2) {
             x = 2;
         }
-        display_draw_logisoso(x, UY(200), COL_ACCENT, time);
+        if (pct == 100) {
+            display_draw_logisoso(x, UY(200), COL_ACCENT, time);
+        } else {
+            display_draw_logisoso_pct(x, UY(200), COL_ACCENT, time, pct);
+        }
     }
     if (date && date[0]) {
         int dw = display_utf8_width_ex(date, sc);

@@ -36,6 +36,7 @@
 #include "netupd.h"
 #include "yamusic.h"
 #include "audius.h"
+#include "jamendo.h"
 
 static const char *TAG = "NecRadio";
 
@@ -204,6 +205,9 @@ void app_boot(void)
     }
     if (au_start() != ESP_OK) {
         ESP_LOGW(TAG, "Audius init failed");
+    }
+    if (ja_start() != ESP_OK) {
+        ESP_LOGW(TAG, "Jamendo init failed");
     }
     encoder_start();
     ui_set_screensaver(settings_get()->screensaver);

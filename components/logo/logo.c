@@ -939,7 +939,7 @@ void logo_request_url(const char *url)
         logo_cover_request(url); /* Music Assistant: StreamURL = the track's cover */
         return;
     }
-    if (player_source() == SRC_AUDIUS) {
+    if (player_source() == SRC_AUDIUS || player_source() == SRC_JAMENDO) {
         return; /* the cover comes from the track list */
     }
     while (*url == ' ' || *url == '\'' || *url == '"') {

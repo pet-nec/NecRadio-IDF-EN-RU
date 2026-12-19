@@ -48,4 +48,5 @@ typedef enum {
     SRC_DLNA = 4,
     SRC_YANDEX = 5,  /* Yandex Music via Home Assistant / Music Assistant (DLNA renderer) */
     SRC_AUDIUS = 6,  /* Audius (free streaming, no account) */
+    SRC_JAMENDO = 7, /* Jamendo (free CC music, API client_id) */
 } play_source_t;

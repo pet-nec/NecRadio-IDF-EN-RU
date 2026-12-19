@@ -9,6 +9,7 @@
 #include "nr_lang.h"
 #include "yamusic.h"
 #include "audius.h"
+#include "jamendo.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -44,7 +45,8 @@ void mqtt_link_publish_state(void)
     snprintf(attrs, sizeof(attrs),
              "{\"station\":\"%s\",\"title\":\"%s\",\"artist\":\"%s\"}",
              player_source() == SRC_YANDEX ? "Yandex Music" :
-             player_source() == SRC_AUDIUS ? "Audius" : stations_name(player_index()),
+             player_source() == SRC_AUDIUS ? "Audius" :
+             player_source() == SRC_JAMENDO ? "Jamendo" : stations_name(player_index()),
              player_title(), player_artist());
     publish("necradio/attributes", attrs, 1);
 }
@@ -145,6 +147,20 @@ static void handle_cmd(const char *payload)
         }
         if (strcmp(payload, "stop") == 0 || strcmp(payload, "next") == 0 || strcmp(payload, "prev") == 0) {
             (payload[0] == 's' ? au_stop() : payload[0] == 'n' ? au_next() : au_prev());
+            mqtt_link_publish_state();
+            return;
+        }
+    }
+    if (player_source() == SRC_JAMENDO) {
+        if (strcmp(payload, "play") == 0) {
+            if (!ja_playing()) {
+                ja_pp();
+            }
+            mqtt_link_publish_state();
+            return;
+        }
+        if (strcmp(payload, "stop") == 0 || strcmp(payload, "next") == 0 || strcmp(payload, "prev") == 0) {
+            (payload[0] == 's' ? ja_stop() : payload[0] == 'n' ? ja_next() : ja_prev());
             mqtt_link_publish_state();
             return;
         }

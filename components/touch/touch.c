@@ -288,6 +288,15 @@ static bool read_touch(int *x, int *y)
         *x = nx;
         *y = ny;
     }
+    {
+        /* ST7735: the UI canvas is twice the panel (display_spi.c) */
+        int pw = (GFX_ROTATION & 1) ? LCD_NATIVE_H : LCD_NATIVE_W;
+        int ph = (GFX_ROTATION & 1) ? LCD_NATIVE_W : LCD_NATIVE_H;
+        if (pw > 0 && ph > 0 && (TFT_W != pw || TFT_H != ph)) {
+            *x = *x * TFT_W / pw;
+            *y = *y * TFT_H / ph;
+        }
+    }
     if (*x < 0) {
         *x = 0;
     }

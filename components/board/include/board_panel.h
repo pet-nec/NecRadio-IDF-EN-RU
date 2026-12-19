@@ -56,11 +56,12 @@
 #define LCD_NATIVE_W 128
 #define LCD_NATIVE_H 160
 #define GFX_ROTATION 1
-#define TFT_W 160
-#define TFT_H 128
+/* UI canvas 320x256 (layout of the 320x240 panels), sent to the panel at half size */
+#define TFT_W 320
+#define TFT_H 256
 #define PANEL_SPI 1
 #define PANEL_NAME "ST7735"
-#define PANEL_MADCTL 0xA8
+#define PANEL_MADCTL 0xA0
 #define PANEL_IPS 0
 #define PANEL_SPI_MODE 0
 #define PANEL_SPI_HZ 26000000

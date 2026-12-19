@@ -36,6 +36,7 @@
 #include "mqttlink.h"
 #include "yamusic.h"
 #include "audius.h"
+#include "jamendo.h"
 #include "netupd.h"
 #include "mdns_lite.h"
 #include "nvs.h"
@@ -614,6 +615,7 @@ static esp_err_t handle_status(httpd_req_t *req)
              player_volume(), player_buffer_percent(), tpos, tdur, tpm, ip, title_esc, artist_esc, codec, media_esc,
              player_source() == SRC_SD ? "sd" : (player_source() == SRC_DLNA ? "dlna" :
              player_source() == SRC_YANDEX ? "yandex" : player_source() == SRC_AUDIUS ? "audius" :
+             player_source() == SRC_JAMENDO ? "jamendo" :
              (player_source() == SRC_FM ? "fm" : (player_source() == SRC_BT ? "bt" : "stream"))),
              KIT_FM ? "true" : "false", KIT_BT ? "true" : "false",
              bt_present() ? "true" : "false", bt_is_on() ? "true" : "false",
@@ -760,6 +762,11 @@ static esp_err_t handle_srcpower(httpd_req_t *req)
         if (on) {
             ui_enter_au();
         }
+    } else if (strcmp(src, "jamendo") == 0) {
+        player_source_power(SRC_JAMENDO, on);
+        if (on) {
+            ui_enter_ja();
+        }
     }
     ui_web_activity();
     ui_redraw();
@@ -868,6 +875,73 @@ static esp_err_t handle_au(httpd_req_t *req)
         return httpd_resp_send_500(req);
     }
     au_status_json(j, cap);
+    esp_err_t e = send_text(req, "application/json", j);
+    free(j);
+    return e;
+}
+
+/* Jamendo tab: /api/ja[?c=wave|fav|pp|stop|next|prev|restart|like][&g=<genre>][&cn=<country>][&q=<search>]
+ * [&i=<queue index>][&cid=<client_id>]; answers the state as JSON */
+static esp_err_t handle_ja(httpd_req_t *req)
+{
+    char c[16];
+    char *q = malloc(100);
+    bool acted = false;
+    bool bad_cid = false;
+    if (q && query_get(req, "cid", q, 100)) {
+        bad_cid = !ja_set_client_id(q);
+        acted = true;
+    } else if (query_get(req, "g", c, sizeof(c))) {
+        ja_set_genre(atoi(c));
+        acted = true;
+    } else if (query_get(req, "cn", c, sizeof(c))) {
+        ja_set_country(atoi(c));
+        acted = true;
+    } else if (q && query_get(req, "q", q, 100)) {
+        ja_search(q);
+        acted = true;
+    } else if (query_get(req, "i", c, sizeof(c))) {
+        ja_play_at(atoi(c));
+        acted = true;
+    } else if (query_get(req, "c", c, sizeof(c))) {
+        acted = true;
+        if (!strcmp(c, "wave")) {
+            ja_wave();
+        } else if (!strcmp(c, "fav")) {
+            ja_favs();
+        } else if (!strcmp(c, "pp")) {
+            ja_pp();
+        } else if (!strcmp(c, "stop")) {
+            ja_stop();
+        } else if (!strcmp(c, "next")) {
+            ja_next();
+        } else if (!strcmp(c, "prev")) {
+            ja_prev();
+        } else if (!strcmp(c, "restart")) {
+            ja_restart();
+        } else if (!strcmp(c, "like")) {
+            ja_like();
+        } else {
+            acted = false;
+        }
+    }
+    free(q);
+    if (acted) {
+        ui_web_activity();
+        ui_redraw();
+    }
+    const size_t cap = 8192;
+    char *j = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!j) {
+        return httpd_resp_send_500(req);
+    }
+    ja_status_json(j, cap);
+    if (bad_cid) {
+        size_t n = strlen(j);
+        if (n > 1 && n < cap - 20) {
+            strcpy(j + n - 1, ",\"badCid\":true}");
+        }
+    }
     esp_err_t e = send_text(req, "application/json", j);
     free(j);
     return e;
@@ -1462,6 +1536,8 @@ static esp_err_t handle_savesettings(httpd_req_t *req)
             s->autoplay_src = SRC_YANDEX;
         } else if (strcmp(tmp, "audius") == 0) {
             s->autoplay_src = SRC_AUDIUS;
+        } else if (strcmp(tmp, "jamendo") == 0) {
+            s->autoplay_src = SRC_JAMENDO;
         } else if (strcmp(tmp, "dlna") == 0) {
             s->autoplay_src = SRC_DLNA;
             if (player_source() == SRC_DLNA && player_last_url()[0]) {
@@ -3239,6 +3315,7 @@ static const httpd_uri_t k_uris[] = {
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
     {.uri = "/api/ya", .method = HTTP_GET, .handler = handle_ya},
     {.uri = "/api/au", .method = HTTP_GET, .handler = handle_au},
+    {.uri = "/api/ja", .method = HTTP_GET, .handler = handle_ja},
     {.uri = "/api/touchcal", .method = HTTP_GET, .handler = handle_touchcal},
     {.uri = "/api/tzlist", .method = HTTP_GET, .handler = handle_tzlist},
     {.uri = "/api/tzset", .method = HTTP_GET, .handler = handle_tzset},
