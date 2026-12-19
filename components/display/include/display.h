@@ -240,6 +240,7 @@ typedef struct {
     const char *rds;
     const char *fav_name;
     int browse;
+    int wifi_off;  /* setting: Wi-Fi stopped while FM plays */
 } display_fm_info_t;
 
 void display_draw_fm(const display_fm_info_t *info);

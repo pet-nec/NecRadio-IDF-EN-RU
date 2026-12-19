@@ -99,6 +99,7 @@ void app_boot(void)
     settings_load();
     clock_set_show_seconds(settings_get()->clock_sec);
     fm_set_rds(settings_get()->fm_rds);
+    fm_set_wifi_off(settings_get()->fm_wifi_off);
     display_set_touch_ui(settings_get()->touch_ui);
     display_set_rot180(settings_get()->disp_rot180);
     touch_set_rot_q(settings_get()->touch_rot);

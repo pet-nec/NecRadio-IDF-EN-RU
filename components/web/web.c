@@ -1937,6 +1937,13 @@ static esp_err_t handle_fm(httpd_req_t *req)
             fm_set_rds(rds == 1);
             ui_redraw();
         }
+        int wo = query_int(req, "wifioff", -1);  /* FM tab: Wi-Fi off while FM plays */
+        if (wo == 0 || wo == 1) {
+            settings_get()->fm_wifi_off = wo == 1;
+            settings_save();
+            fm_set_wifi_off(wo == 1);
+            ui_redraw();
+        }
     }
     char freq[16];
     char rds[24];
@@ -1949,13 +1956,13 @@ static esp_err_t handle_fm(httpd_req_t *req)
     int n = snprintf(j, 2048,
                      "{\"present\":%s,\"on\":%s,\"scanning\":%s,\"freq\":\"%s\","
                      "\"freqRaw\":%d,\"rds\":\"%s\",\"rssi\":%d,\"stereo\":%s,\"vol\":%d,"
-                     "\"favIndex\":%d,\"rdsOn\":%s,"
+                     "\"favIndex\":%d,\"rdsOn\":%s,\"wifiOff\":%s,"
                      "\"board\":\"%s\",\"sda\":%d,\"scl\":%d,\"amp\":\"%s\",\"fpI2s\":%s,"
                      "\"din\":%d,\"bclk\":%d,\"lrc\":%d,\"scan\":[",
                      fm_present() ? "true" : "false", fm_is_on() ? "true" : "false",
                      fm_scanning() ? "true" : "false", freq, fm_freq(), rds, fm_rssi(),
                      fm_stereo() ? "true" : "false", player_volume(), fm_fav_index(),
-                     fm_rds_enabled() ? "true" : "false", BOARD_NAME, FM_SDA, FM_SCL, FM_AMP_NAME,
+                     fm_rds_enabled() ? "true" : "false", fm_wifi_off_enabled() ? "true" : "false", BOARD_NAME, FM_SDA, FM_SCL, FM_AMP_NAME,
                      KIT_FM_I2S_OUT ? "true" : "false", FM_I2S_DIN, (int)I2S_BCLK_INT, (int)I2S_LRC_INT);
     for (int i = 0; i < fm_scan_count() && n < 1900; i++) {
         n += snprintf(j + n, 2048 - (size_t)n, "%s%d", i ? "," : "", fm_scan_freq(i));

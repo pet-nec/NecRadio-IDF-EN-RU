@@ -25,6 +25,7 @@ typedef struct {
     bool scroll_track;
     bool fm_vu;        /* VU meter while FM plays (off = no 10 Hz redraw, less FM noise) */
     bool fm_rds;       /* RDS reception in FM (off = no station text, no RDS redraws) */
+    bool fm_wifi_off;  /* Wi-Fi stopped while FM plays (off = modem power save only) */
     bool clock_sec;    /* clocks show seconds (off = HH:MM everywhere, redraw once a minute) */
     bool last_play_ok;
     bool last_power_on;

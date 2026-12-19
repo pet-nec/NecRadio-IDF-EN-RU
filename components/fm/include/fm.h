@@ -39,5 +39,8 @@ const char *fm_fav_name(int idx);
 const char *fm_rds(void);
 void fm_set_rds(bool on);   /* RDS reception (web FM tab, settings fm_rds) */
 bool fm_rds_enabled(void);
+/* Wi-Fi fully off while FM plays (else only modem power save); back on when FM stops */
+void fm_set_wifi_off(bool off);
+bool fm_wifi_off_enabled(void);
 void fm_freq_label(int freq, char *buf, size_t n);
 void fm_freq_text(char *buf, size_t n);

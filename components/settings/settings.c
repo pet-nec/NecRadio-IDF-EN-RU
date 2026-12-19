@@ -63,6 +63,7 @@ void settings_load(void)
     s.fm_vu = true;
     s.clock_sec = true;
     s.fm_rds = false;
+    s.fm_wifi_off = false;
     s.last_play_ok = false;
     s.last_power_on = false;
     s.last_play_src = -1;
@@ -141,6 +142,7 @@ void settings_load(void)
         s.fm_vu = nvs_bool(nvs, "fmVu", true);
         s.clock_sec = nvs_bool(nvs, "clkSec", true);
         s.fm_rds = nvs_bool(nvs, "fmRds", false);
+        s.fm_wifi_off = nvs_bool(nvs, "fmWifiOff", false);
         s.last_play_ok = nvs_bool(nvs, "lastOk", false);
         s.last_power_on = nvs_bool(nvs, "lastOn", s.last_play_ok);
         s.last_play_src = nvs_i(nvs, "lastSrc", -1);
@@ -249,6 +251,7 @@ void settings_save(void)
     nvs_set_u8(nvs, "fmVu", s.fm_vu);
     nvs_set_u8(nvs, "clkSec", s.clock_sec);
     nvs_set_u8(nvs, "fmRds", s.fm_rds);
+    nvs_set_u8(nvs, "fmWifiOff", s.fm_wifi_off);
     nvs_set_i32(nvs, "brightness", s.brightness);
     nvs_set_i32(nvs, "bass", s.bass);
     nvs_set_i32(nvs, "mid", s.mid);

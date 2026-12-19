@@ -5317,7 +5317,8 @@ static void net_voice_task(void *arg)
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(2000));
     for (;;) {
-        if (wifi_setup_mode()) {
+        /* Wi-Fi switched off for FM on purpose: nothing was lost, say nothing */
+        if (wifi_setup_mode() || wifi_sta_user_off()) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }

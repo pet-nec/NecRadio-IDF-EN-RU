@@ -48,6 +48,9 @@ static int s_net_n;
 static volatile int s_net_cur;
 static int s_fail_streak;
 static volatile bool s_scanning;  /* boot scan: STA_START must not connect yet */
+/* wifi_sta_quiet(): 0 normal, 1 modem power save, 2 radio stopped (FM reception) */
+static volatile int s_quiet;
+static volatile bool s_user_off;  /* stopped on purpose: no reconnect, no "net lost" */
 #define WIFI_HOSTNAME "necradio"  /* DHCP name and necradio.local (mdns_lite) */
 
 static void slot_keys(int slot, char *ks, char *kp)
@@ -164,7 +167,7 @@ static esp_err_t ensure_wifi(void)
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (!s_setup_mode && !s_scanning) {
+        if (!s_setup_mode && !s_scanning && !s_user_off) {
             esp_wifi_connect();
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -179,6 +182,9 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
                 xEventGroupSetBits(s_ev, WIFI_FAIL);
             }
             return;
+        }
+        if (s_user_off) {
+            return;  /* wifi_sta_quiet(2) stopped the radio on purpose */
         }
         ESP_LOGW(TAG, "disconnected (reason %d), retry", s_last_reason);
         if (s_scanning) {
@@ -264,7 +270,7 @@ esp_err_t wifi_sta_connect(int timeout_ms)
         ESP_ERROR_CHECK(esp_wifi_start());
         s_wifi_started = true;
     }
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    ESP_ERROR_CHECK(esp_wifi_set_ps(s_quiet == 1 ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE));
     ESP_LOGI(TAG, "STA %s (pass %d chars, %d saved)", s_nets[s_net_cur].ssid,
              (int)strlen(s_nets[s_net_cur].pass), s_net_n);
     EventBits_t bits = xEventGroupWaitBits(s_ev, WIFI_GOT_IP, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
@@ -528,6 +534,45 @@ bool wifi_internet_probe_ms(int timeout_ms)
 bool wifi_internet_probe(void)
 {
     return wifi_internet_probe_ms(1000);
+}
+
+void wifi_sta_quiet(int level)
+{
+    if (level < 0 || level > 2 || level == s_quiet || s_setup_mode || s_scanning || !s_wifi_initialized ||
+        s_net_n == 0) {
+        return;
+    }
+    if (!s_user_off && !s_wifi_started) {
+        return;  /* still booting: wifi_sta_connect() starts it, the caller retries */
+    }
+    if (level == 2) {
+        s_quiet = 2;
+        s_user_off = true;  /* before disconnect: its event must not reconnect */
+        s_ready = false;
+        ESP_LOGI(TAG, "off while FM plays");
+        if (s_wifi_started) {
+            (void)esp_wifi_disconnect();
+            (void)esp_wifi_stop();
+            s_wifi_started = false;
+        }
+        return;
+    }
+    s_quiet = level;
+    if (s_user_off) {
+        s_user_off = false;
+        ESP_LOGI(TAG, "on again");
+        if (esp_wifi_start() == ESP_OK) {
+            s_wifi_started = true;
+        }
+        (void)esp_wifi_connect();  /* STA_START does it too; a second call is harmless */
+    }
+    (void)esp_wifi_set_ps(level == 1 ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+    ESP_LOGI(TAG, "power save %s", level == 1 ? "on (FM)" : "off");
+}
+
+bool wifi_sta_user_off(void)
+{
+    return s_user_off;
 }
 
 bool wifi_sta_drop(void)

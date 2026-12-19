@@ -12,6 +12,12 @@ const char *wifi_setup_status(void);
 bool wifi_sta_ready(void);
 /* 1 = STA just dropped (pulse, consume once) */
 bool wifi_sta_drop(void);
+/* FM reception: 0 normal, 1 modem power save (fewer 2.4 GHz bursts), 2 radio stopped.
+ * Acts only on a change; ignored in setup mode and before the station has started,
+ * so the caller simply repeats it. */
+void wifi_sta_quiet(int level);
+/* true while wifi_sta_quiet(2) keeps the radio off (not a lost network) */
+bool wifi_sta_user_off(void);
 /* LAN to the router is up, but WAN/DNS may still be dead. */
 bool wifi_internet_probe(void);
 bool wifi_internet_probe_ms(int timeout_ms);

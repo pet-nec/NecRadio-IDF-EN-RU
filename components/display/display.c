@@ -2841,6 +2841,11 @@ void display_draw_fm(const display_fm_info_t *info)
         display_draw_button(startX + btnW + gap, btnY2, btnW, btnH, TR("СОХР", "STAR"), ap_btn(6), 1);
         display_draw_button(startX + 2 * (btnW + gap), btnY2, btnW, btnH, TR("ИЗБ-", "FAV-"), ap_btn(7), 1);
         display_draw_button(startX + 3 * (btnW + gap), btnY2, btnW, btnH, TR("ИЗБ+", "FAV+"), ap_btn(8), 1);
+        /* Wi-Fi while FM plays: on (modem power save) / off (lit = Wi-Fi will be stopped) */
+        display_draw_button(startX + 4 * (btnW + gap), btnY2, btnW, btnH,
+                            info->wifi_off ? lab_fit(TR("WiFi ВЫКЛ", "WiFi OFF"), "noWiFi", btnW)
+                                           : lab_fit(TR("WiFi ВКЛ", "WiFi ON"), "WiFi", btnW),
+                            info->wifi_off, 1);
     }
 
     if (info->fav_name && info->fav_name[0]) {

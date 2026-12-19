@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 #include "player.h"
+#include "wifi_sta.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -480,6 +481,22 @@ void fm_set_rds(bool on)
 bool fm_rds_enabled(void)
 {
     return s_rds_on;
+}
+
+/* Wi-Fi bursts a few cm from the tuner overload its input and its AGC cuts the gain.
+ * While FM is on the Wi-Fi modem sleeps between beacons, or is stopped completely
+ * with this switch (web FM tab, FM screen, settings fm_wifi_off). */
+static volatile bool s_wifi_off;
+
+void fm_set_wifi_off(bool off)
+{
+    s_wifi_off = off;
+    ask_redraw();
+}
+
+bool fm_wifi_off_enabled(void)
+{
+    return s_wifi_off;
 }
 
 void fm_seek(int dir)
@@ -992,6 +1009,8 @@ static void fm_task(void *arg)
             save_freq_now();
         }
         unlock();
+        /* acts only on a change (and retries itself while Wi-Fi is still starting) */
+        wifi_sta_quiet(s_on ? (s_wifi_off ? 2 : 1) : 0);
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }

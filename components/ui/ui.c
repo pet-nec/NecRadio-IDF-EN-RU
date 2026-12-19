@@ -1245,6 +1245,7 @@ static void draw_fm(void)
         .rds = fm_rds(),
         .fav_name = fav,
         .browse = (s_enc_aux == 2),
+        .wifi_off = fm_wifi_off_enabled() ? 1 : 0,
     };
     display_draw_fm(&info);
 }
@@ -2550,6 +2551,13 @@ static int hit_fm(int x, int y)
             fm_fav_step(-1);
         } else if (x >= startX + 3 * (btnW + gap) && x < startX + 4 * (btnW + gap)) {
             fm_fav_step(1);
+        } else if (x >= startX + 4 * (btnW + gap) && x < startX + 5 * (btnW + gap)) {
+            /* Wi-Fi off while FM plays (else power save); applied by the FM task */
+            settings_t *st = settings_get();
+            st->fm_wifi_off = !st->fm_wifi_off;
+            settings_save_async();  /* UI stack is in PSRAM: no flash write from here */
+            fm_set_wifi_off(st->fm_wifi_off);
+            ui_redraw();
         } else {
             return 0;
         }
