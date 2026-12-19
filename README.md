@@ -44,7 +44,7 @@ The display and web language is chosen in the flasher (`Z-Flash.bat`, the «Ру
 
 A universal image (OTA, and the browser flasher) does not take the on-screen language from that file. The radio reads it from its own memory. Spoken clips are the exception: they are chosen when the image is built, so English is a separate file.
 
-The English voice clips (`data/en/` and `components/player/clips/en/`: hello, net_lost, net_ok, doorbell) were generated with Coqui XTTS-v2 and are distributed under the Coqui Public Model License (non-commercial use only). The firmware embeds the set for the build language (`NR_LANG_EN`). Both sets do not fit the 3 MB application partition. The same four clips also exist in Russian (`data/` and `components/player/clips/`).
+The English voice clips (`data/en/` and `components/player/clips/en/`: hello, net_lost, net_ok, doorbell) were generated with Coqui XTTS-v2 and are distributed under the Coqui Public Model License (non-commercial use only). The firmware embeds both sets (5 MB application slots on the 16 MB flash) and plays the one of the radio's language, kept in NVS like the screen language. The same four clips also exist in Russian (`data/` and `components/player/clips/`).
 
 ## Browser flashing
 
@@ -57,7 +57,7 @@ Chrome or Edge is required (Firefox has no Web Serial), plus a USB cable that ca
 3. Press Flash and pick the port in the browser window. Leave the cable connected until the write finishes.
 4. If the settings were written again, join the open Wi‑Fi **NecRadio-Setup** and open http://192.168.4.1 . "Keep what is already stored" leaves Wi‑Fi and the previous pins alone. "Erase the whole flash" also clears the user area.
 
-There is one image per board and language. Pins, the DevKit panel type and the checkboxes are written into the radio (partition `nvs`, namespace `kit`, key `cfg`). The voice is built in, and both languages do not fit the 3 MB slot, so English is a separate file: `NecRadio-update-en.bin` and `NecRadio-devkit-update-en.bin`. The Russian names stay `NecRadio-update.bin` and `NecRadio-devkit-update.bin`, so radios already in use keep updating. If the saved update address is one of those four GitHub release files, the radio requests the file for its own board and language. A folder on a PC, and any other filename, is left as saved. The BT companion board (not an S3) is not on this page; `Z-Flash.bat` still flashes it.
+There is one image per board: `NecRadio-update.bin` and `NecRadio-devkit-update.bin`. Both voices (Russian and English) are in it. Pins, the DevKit panel type, the checkboxes and the language are written into the radio (partition `nvs`, namespace `kit`, key `cfg`), and the radio speaks and shows that language. `NecRadio-update-en.bin` and `NecRadio-devkit-update-en.bin` are still published as byte copies, because English radios on 2.8.7 and older request them. If the saved update address is one of those four GitHub release files, the radio requests the file for its own board. A folder on a PC, and any other filename, is left as saved. The BT companion board (not an S3) is not on this page; `Z-Flash.bat` still flashes it.
 
 Once, in the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**. After that, a push to `main` and a version tag such as `v2.2` publish the page and the images. Until that source is selected, the link above is empty.
 
@@ -78,10 +78,12 @@ git push origin v2.2
 
 A release contains:
 
-- `NecRadio-update.bin` — JC3248 web/OTA update, Russian voice. Pins, panel, options and the on-screen language come from the radio's memory. The voice is Russian, chosen when the image was built. The radio keeps using `releases/latest/download/NecRadio-update.bin`.
-- `NecRadio-update-en.bin` — the same image with English voice. An English radio whose address is one of the four release files downloads this by itself.
-- `NecRadio-full.bin` / `NecRadio-full-en.bin` — full JC3248 image (Russian / English): bootloader, partition table, app, SPIFFS. Flash at address `0x0`.
-- `NecRadio-devkit-update.bin` / `NecRadio-devkit-update-en.bin` — the same universal images for an ESP32-S3 DevKit, Russian and English voice. The browser page writes the panel and the pins.
-- `bootloader.bin`, `partition-table.bin`, `spiffs.bin` — pieces of a full write. The page does not download these from the release (a release file has no CORS header). It loads the copies GitHub Pages got from the same build.
+- `NecRadio-update.bin` — JC3248 web/OTA update with both voices. Pins, panel, options and the language (voice, screen, web page) come from the radio's memory. The radio keeps using `releases/latest/download/NecRadio-update.bin`.
+- `NecRadio-update-en.bin` — a byte copy of `NecRadio-update.bin` for English radios on 2.8.7 and older.
+- `NecRadio-full.bin` / `NecRadio-full-en.bin` — full 16 MB JC3248 image (Russian / English by default): bootloader, partition table, app, SPIFFS. Flash at address `0x0`.
+- `NecRadio-devkit-update.bin` — the same universal image for an ESP32-S3 DevKit (`NecRadio-devkit-update-en.bin` is its copy for old English radios). The browser page writes the panel and the pins.
+
+Network updates never change the partition table. A radio whose last USB flash was before 2.8.4 still has 3 MB app slots, and the image with both voices (about 3.8 MB) does not fit them: the update page reports that the firmware is larger than the slot. Flash such a radio over USB once (page, `Z-Flash.bat` or `NecRadio-full.bin`); after that it updates over the network again.
+- `bootloader.bin`, `partition-table.bin`, `spiffs.bin`, `storage.bin` — pieces of a full write. `storage.bin` holds the built-in hourly chimes (`chime/ru/`, MP3 96 kbit/s mono, made by `tools/make_chime.ps1`) for the `storage` partition; a `mayak-HH-00.mp3` on the SD card or USB stick still takes priority. The page does not download these from the release (a release file has no CORS header). It loads the copies GitHub Pages got from the same build.
 
 `tools/github_release/publish_release.ps1` can also upload one local `NecRadio-update.bin` and mark that release latest. A version tag is enough for a normal publish.

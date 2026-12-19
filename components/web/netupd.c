@@ -4,10 +4,10 @@
  * the internet over HTTPS, e.g. a GitHub release asset
  * (https://github.com/<user>/<repo>/releases/latest/download/NecRadio-update.bin, which
  * answers with a 302 to the asset host). If that saved address is a GitHub release
- * of one of the four universal images, the fetch uses the file for this board and
- * for g_kit.lang_en (NecRadio-update-en.bin / NecRadio-devkit-update-en.bin). Voice
- * clips are chosen at build time, so an English radio must not install the Russian
- * image. Any other address (a PC folder, a renamed file) is requested unchanged.
+ * of one of the published universal images, the fetch uses the file for this board
+ * (NecRadio-update.bin / NecRadio-devkit-update.bin). Both voice sets are in every
+ * image now, so an address saved by an older English radio (...-en.bin) is mapped to
+ * the same file. Any other address (a PC folder, a renamed file) is requested unchanged.
  * The radio reads only the first bytes of the .bin (image header + esp_app_desc_t) every few minutes and
  * compares its ELF SHA-256 with the running program. A different build = "update
  * available"; the web page shows a banner and, on request, the radio downloads the file
@@ -109,16 +109,16 @@ static int url_is_https(void)
     return strncasecmp(s_url, "https://", 8) == 0;
 }
 
+/* One image per board, both languages. */
 #if defined(NEC_BOARD_S3DEVKIT)
-#define NU_ASSET_RU "NecRadio-devkit-update.bin"
-#define NU_ASSET_EN "NecRadio-devkit-update-en.bin"
+#define NU_ASSET "NecRadio-devkit-update.bin"
 #else
-#define NU_ASSET_RU "NecRadio-update.bin"
-#define NU_ASSET_EN "NecRadio-update-en.bin"
+#define NU_ASSET "NecRadio-update.bin"
 #endif
 
-/* The four names CI publishes. Anything else, including a LAN copy of one of
- * these names, is the user's file and is not rewritten. */
+/* The names CI publishes. The -en names are copies of the plain ones, kept for radios
+ * on 2.8.7 and older (one image per language) that still request them. Anything else,
+ * including a LAN copy of one of these names, is the user's file and is not rewritten. */
 static const char *const s_release_assets[] = {
     "NecRadio-update.bin",
     "NecRadio-update-en.bin",
@@ -186,7 +186,7 @@ static void prepare_fetch_url(void)
     if (!is_release_asset(name, namelen)) {
         return;
     }
-    const char *want = g_kit.lang_en ? NU_ASSET_EN : NU_ASSET_RU;
+    const char *want = NU_ASSET;
     if (strlen(want) == namelen && memcmp(name, want, namelen) == 0) {
         return;
     }

@@ -39,7 +39,7 @@ components/app/include/fw_version.h
 # The patterns above hide them; the exceptions let you `git add` the real files
 # so a GitHub release plays the same sounds as a build on the PC.
 # Russian files live in data/ and components/player/clips/. English files live in
-# data/en/ and components/player/clips/en/. The build embeds the NR_LANG_EN set.
+# data/en/ and components/player/clips/en/. The build embeds both sets.
 !data/hello.mp3
 !data/hello.wav
 !data/net_lost.mp3
@@ -54,3 +54,5 @@ components/app/include/fw_version.h
 !data/en/net_ok.mp3
 !data/en/net_ok.wav
 !components/player/clips/en/doorbell.wav
+# Hourly chimes for the storage partition (tools/make_chime.ps1).
+!chime/**/mayak-*.mp3

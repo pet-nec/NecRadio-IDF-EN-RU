@@ -4,7 +4,9 @@
 The site flashes separate images so the NVS partition can be written or left
 alone. A merged bin would erase every sector from 0x0 through the end of SPIFFS,
 including NVS, and its app is the non-universal build (it overwrites the kit
-record on boot). The universal app is NecRadio-update.bin / NecRadio-devkit-update.bin.
+record on boot). The universal app is NecRadio-update.bin / NecRadio-devkit-update.bin;
+it holds both voice sets, so the page has one app per board. The -en files are
+byte copies kept for radios on 2.8.7 and older.
 """
 import argparse
 import hashlib
@@ -117,6 +119,13 @@ def build_manifest(args):
         raise SystemExit("partition-table.bin does not start with 0xAA 0x50")
     if len(spiffs) > rows["spiffs"]["size"]:
         raise SystemExit("spiffs.bin is larger than the spiffs partition")
+    # Built-in hourly chimes (read-only FAT from chime/), optional: no chime/ folder, no image.
+    storage = rows.get("storage")
+    storage_bin = None
+    if storage and files.get(storage["offset"]) is not None:
+        storage_bin = copy_piece(args.build_dir, files, storage["offset"], dist / "storage.bin")
+        if len(storage_bin) > storage["size"]:
+            raise SystemExit("storage.bin is larger than the storage partition")
     for name in (
         "NecRadio-update.bin",
         "NecRadio-update-en.bin",
@@ -128,15 +137,18 @@ def build_manifest(args):
             raise SystemExit(f"{name} is not an app image")
         if len(app) > rows["app0"]["size"]:
             raise SystemExit(f"{name} is larger than the ota_0 partition")
+    for name in ("NecRadio-update", "NecRadio-devkit-update"):
+        if (dist / f"{name}.bin").read_bytes() != (dist / f"{name}-en.bin").read_bytes():
+            raise SystemExit(f"{name}-en.bin is not a copy of {name}.bin")
     named = {
         "bootloader": dist / "bootloader.bin",
         "partition": dist / "partition-table.bin",
         "spiffs": dist / "spiffs.bin",
         "jc3248": dist / "NecRadio-update.bin",
-        "jc3248en": dist / "NecRadio-update-en.bin",
         "devkit": dist / "NecRadio-devkit-update.bin",
-        "devkiten": dist / "NecRadio-devkit-update-en.bin",
     }
+    if storage_bin is not None:
+        named["storage"] = dist / "storage.bin"
     if args.bt:
         # BT companion: plain ESP32, merged Arduino image written whole from 0x0.
         bt = Path(args.bt).read_bytes()
@@ -166,6 +178,7 @@ def build_manifest(args):
             "appSize": rows["app0"]["size"],
             "spiffs": rows["spiffs"]["offset"],
             "spiffsSize": rows["spiffs"]["size"],
+            **({"storage": storage["offset"], "storageSize": storage["size"]} if storage_bin is not None else {}),
         },
         "files": {key: f"firmware/{path.name}" for key, path in named.items()},
         "sha256": {key: sha256(path) for key, path in named.items()},

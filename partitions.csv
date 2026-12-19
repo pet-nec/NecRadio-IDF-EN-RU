@@ -7,3 +7,6 @@ spiffs,   data, spiffs,  0x510000,0xE0000,
 # user data the flasher never writes (the spiffs image above is rewritten on every flash)
 userdata, data, spiffs,  0x700000,0x40000,
 app1,     app,  ota_1,   0x740000,0x500000,
+# rest of the 16 MB flash (3.75 MB): hourly chimes, read-only FAT built from chime/
+# (CMakeLists.txt), mounted at /chime by components/storage/sdcard.c
+storage,  data, fat,     0xC40000,0x3C0000,

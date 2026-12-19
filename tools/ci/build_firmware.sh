@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Build firmware the way flash.ps1 does for a release:
-#   dist/NecRadio-full.bin            JC3248 merged image, Russian voice, flash at 0x0
-#   dist/NecRadio-full-en.bin         same, English voice
-#   dist/NecRadio-update.bin          JC3248 universal app, Russian voice (OTA name)
-#   dist/NecRadio-update-en.bin       JC3248 universal app, English voice
-#   dist/NecRadio-devkit-update.bin   DevKit universal app, Russian voice
-#   dist/NecRadio-devkit-update-en.bin  DevKit universal app, English voice
+#   dist/NecRadio-full.bin            JC3248 merged image, Russian by default, flash at 0x0
+#   dist/NecRadio-full-en.bin         same, English by default (NR_LANG_EN 1 baked in)
+#   dist/NecRadio-update.bin          JC3248 universal app, both voices (OTA name)
+#   dist/NecRadio-devkit-update.bin   DevKit universal app, both voices
+#   dist/NecRadio-update-en.bin, dist/NecRadio-devkit-update-en.bin
+#     byte copies of the two above for radios on 2.8.7 and older, which request -en
 #   dist/bootloader.bin, partition-table.bin, spiffs.bin, firmware.json
 #     pieces the browser flasher writes around an NVS partition it builds itself
 #
-# Voice clips are chosen by NR_LANG_EN at build time (both languages do not fit
-# the 3 MB app slot). Screen text and the web page still follow NVS.
+# Every image holds both voice sets (5 MB app slots, 16 MB flash). The radio picks
+# voice, screen text and web page by g_kit.lang_en from NVS.
 #
 # Kit options of the JC3248 images come from tools/ci/write_jc_headers.py, not from
 # the committed headers (flash.ps1 leaves the last flashed kit there, a DevKit broke
@@ -29,8 +29,7 @@ cd "$root"
 export IDF_TARGET="${IDF_TARGET:-esp32s3}"
 export IDF_CCACHE_ENABLE="${IDF_CCACHE_ENABLE:-1}"
 
-# $1 is 0 or 1. The line in kit_config.h must stay a real #define: player/CMakeLists.txt
-# reads that text to decide which voice clips to embed.
+# $1 is 0 or 1: the default language baked into a full (non-universal) image.
 set_nr_lang() {
     local n="$1"
     sed -i -E "s/^(#define[[:space:]]+NR_LANG_EN[[:space:]]+)[0-9]+/\\1${n}/" "$kit"
@@ -62,28 +61,36 @@ print(f"{sys.argv[1]} {len(upd)} bytes, version {version}")
 PY
 }
 
-# hello.wav bytes in the elf: Russian and English files differ, and only one set
-# is embedded. A 48-byte slice from the middle of the other language must be absent.
+# Both voice sets must be in the elf: a 48-byte slice from the middle of every
+# Russian and English clip is looked up in it.
 check_voice() {
-    python3 - "$1" "$2" << 'PY'
+    python3 - "$1" << 'PY'
 import pathlib, sys
 elf = pathlib.Path(sys.argv[1]).read_bytes()
-lang = sys.argv[2]
 def mark(path):
     data = pathlib.Path(path).read_bytes()
     mid = len(data) // 2
     return data[mid:mid + 48]
-ru = mark("data/hello.wav")
-en = mark("data/en/hello.wav")
-if ru == en:
-    raise SystemExit("RU and EN hello.wav share a 48-byte slice")
-has_ru, has_en = ru in elf, en in elf
-if lang == "ru" and not (has_ru and not has_en):
-    raise SystemExit(f"{sys.argv[1]} voice: wanted Russian, ru={has_ru} en={has_en}")
-if lang == "en" and not (has_en and not has_ru):
-    raise SystemExit(f"{sys.argv[1]} voice: wanted English, ru={has_ru} en={has_en}")
-print(f"{sys.argv[1]} voice {lang}")
+clips = ["hello.wav", "hello.mp3", "net_lost.wav", "net_ok.wav"]
+pairs = [(f"data/{c}", f"data/en/{c}") for c in clips]
+pairs.append(("components/player/clips/doorbell.wav", "components/player/clips/en/doorbell.wav"))
+missing = []
+for ru, en in pairs:
+    if mark(ru) == mark(en):
+        raise SystemExit(f"{ru} and {en} share a 48-byte slice")
+    for path in (ru, en):
+        if mark(path) not in elf:
+            missing.append(path)
+if missing:
+    raise SystemExit(f"{sys.argv[1]} is missing voice clips: {', '.join(missing)}")
+print(f"{sys.argv[1]} voice ru+en")
 PY
+}
+
+# The -en asset is a byte copy of the universal image (radios on 2.8.7 ask for it).
+copy_en_alias() {
+    cp -f "$1" "$2"
+    cmp "$1" "$2"
 }
 
 ver="${NECRADIO_VERSION:-}"
@@ -203,21 +210,17 @@ if ! strings build/full/NecRadio.elf | grep -F "NecRadio/${expect}" >/dev/null; 
     echo "FW_VERSION ${expect} was not linked into the full image" >&2
     exit 1
 fi
-check_voice build/full/NecRadio.elf ru
-check_voice build/update/NecRadio.elf ru
+check_voice build/full/NecRadio.elf
+check_voice build/update/NecRadio.elf
 if ! strings build/update/NecRadio.elf | grep -F "JC3248W535EN" >/dev/null; then
     echo "JC3248 update image is missing its board name" >&2
     exit 1
 fi
 
-echo "=== JC3248 English universal image (NR_LANG_EN 1, voice clips from data/en) ==="
-set_nr_lang 1
-idf.py -B build/update build
-cp -f build/update/NecRadio.bin dist/NecRadio-update-en.bin
-check_app_bin dist/NecRadio-update-en.bin
-check_voice build/update/NecRadio.elf en
+copy_en_alias dist/NecRadio-update.bin dist/NecRadio-update-en.bin
 
-echo "=== JC3248 English full image ==="
+echo "=== JC3248 English full image (NR_LANG_EN 1 as the baked default) ==="
+set_nr_lang 1
 sed -i 's/#define KIT_UNIVERSAL 1/#define KIT_UNIVERSAL 0/' "$kit"
 if ! grep -Eq '#define KIT_UNIVERSAL 0\r?$' "$kit"; then
     echo "failed to switch KIT_UNIVERSAL back to 0 for the English full image" >&2
@@ -230,13 +233,13 @@ if [[ ! -f build/full/NecRadio-full-en.bin ]]; then
     exit 1
 fi
 cp -f build/full/NecRadio-full-en.bin dist/NecRadio-full-en.bin
-check_voice build/full/NecRadio.elf en
-if [[ $(stat -c%s dist/NecRadio-full-en.bin) -le $(stat -c%s dist/NecRadio-update-en.bin) ]]; then
-    echo "NecRadio-full-en.bin is not larger than the English app image" >&2
+check_voice build/full/NecRadio.elf
+if [[ $(stat -c%s dist/NecRadio-full-en.bin) -le $(stat -c%s dist/NecRadio-update.bin) ]]; then
+    echo "NecRadio-full-en.bin is not larger than the app image" >&2
     exit 1
 fi
 
-echo "=== DevKit universal image, Russian voice ==="
+echo "=== DevKit universal image, both voices ==="
 python3 tools/ci/write_devkit_headers.py
 if ! grep -Eq '#define KIT_UNIVERSAL 1\r?$' "$kit"; then
     echo "DevKit kit_config.h is not KIT_UNIVERSAL 1" >&2
@@ -249,7 +252,7 @@ fi
 idf.py -B build/devkit build
 cp -f build/devkit/NecRadio.bin dist/NecRadio-devkit-update.bin
 check_app_bin dist/NecRadio-devkit-update.bin
-check_voice build/devkit/NecRadio.elf ru
+check_voice build/devkit/NecRadio.elf
 if ! strings build/devkit/NecRadio.elf | grep -F "ESP32-S3-DevKit" >/dev/null; then
     echo "DevKit image is missing its board name" >&2
     exit 1
@@ -259,16 +262,7 @@ if strings build/devkit/NecRadio.elf | grep -F "JC3248W535EN" >/dev/null; then
     exit 1
 fi
 
-echo "=== DevKit universal image, English voice ==="
-set_nr_lang 1
-idf.py -B build/devkit build
-cp -f build/devkit/NecRadio.bin dist/NecRadio-devkit-update-en.bin
-check_app_bin dist/NecRadio-devkit-update-en.bin
-check_voice build/devkit/NecRadio.elf en
-if ! strings build/devkit/NecRadio.elf | grep -F "ESP32-S3-DevKit" >/dev/null; then
-    echo "DevKit English image is missing its board name" >&2
-    exit 1
-fi
+copy_en_alias dist/NecRadio-devkit-update.bin dist/NecRadio-devkit-update-en.bin
 
 python3 tools/ci/firmware_manifest.py \
     --build-dir build/full \
@@ -279,4 +273,4 @@ python3 tools/ci/firmware_manifest.py \
     --bt bt-companion/NecRadioBT.merged.bin
 
 chmod -R a+rX dist
-echo "Done: RU and EN universal images for JC3248 and DevKit, plus both full images"
+echo "Done: RU+EN universal images for JC3248 and DevKit (-en are copies), plus both full images"

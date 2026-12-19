@@ -7,6 +7,8 @@
 #define SD_MAX_FILES 40
 #define SD_MOUNT     "/sd"
 #define USB_MOUNT    "/usb"
+/* built-in hourly chimes, read-only FAT on the "storage" partition */
+#define CHIME_MOUNT  "/chime"
 
 esp_err_t sd_init(void);
 const char *sd_boot_msg(void);

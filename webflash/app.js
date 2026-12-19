@@ -156,8 +156,8 @@ const STR = {
     slow: ['Медленнее, но надёжнее (115200)', 'Slower, more reliable (115200)'],
     flash: ['Прошить', 'Flash'],
     foot: [
-        'Прошивка с этой страницы. Русский образ — NecRadio-update.bin, английский — NecRadio-update-en.bin (у DevKit в имени есть devkit). Голос вшит в образ: оба языка в 3 МБ не входят.',
-        'Firmware from this page. Russian is NecRadio-update.bin, English is NecRadio-update-en.bin (DevKit names include devkit). The voice is built into the image: both languages do not fit in 3 MB.',
+        'Прошивка с этой страницы: NecRadio-update.bin (у DevKit — NecRadio-devkit-update.bin). В образе оба голоса, русский и английский; язык речи, экрана и веб-страницы радио берёт из настроек.',
+        'Firmware from this page: NecRadio-update.bin (DevKit: NecRadio-devkit-update.bin). The image holds both voices, Russian and English; the radio takes the language of voice, screen and web page from its settings.',
     ],
     pinRange: ['{name}: GPIO{gpio} вне 0…48', '{name}: GPIO{gpio} is outside 0…48'],
     pinTaken: ['{name}: GPIO{gpio} занят ({why})', '{name}: GPIO{gpio} is taken ({why})'],
@@ -752,7 +752,7 @@ async function flash() {
         } catch {
             detected = undefined;
         }
-        const need = manifest.offsets.spiffs + files.spiffs.length;
+        const need = files.list.reduce((end, f) => Math.max(end, f.address + f.data.length), 0);
         const have = parseSize(detected);
         if (detected && have && have < need) {
             throw new Error(fill('flashSmall', { detected }));
@@ -817,6 +817,11 @@ async function collectFiles(ch, withNvs = !ch.keep) {
     if (app.length > off.appSize || spiffs.length > off.spiffsSize) {
         throw new Error(fill('badMagic', { name: 'size' }));
     }
+    /* Built-in hourly chimes (read-only FAT, partition "storage"), when the build has them. */
+    const storage = spec.storage && off.storageSize ? await fetchBin(spec.storage, 'storage') : null;
+    if (storage && storage.length > off.storageSize) {
+        throw new Error(fill('badMagic', { name: 'storage' }));
+    }
     /* Erased otadata boots the first OTA slot. The new app is written there,
      * so a radio that was running from the second slot still starts this image.
      * NVS is a separate region: skipping it keeps Wi-Fi and the old kit. */
@@ -829,6 +834,9 @@ async function collectFiles(ch, withNvs = !ch.keep) {
         { data: app, address: off.app },
         { data: spiffs, address: off.spiffs },
     ];
+    if (storage) {
+        list.push({ data: storage, address: off.storage });
+    }
     if (withNvs) {
         const nvs = buildNvsPartition(kitBlobFromChoices(ch), off.nvsSize);
         list.push({ data: nvs, address: off.nvs });
@@ -837,9 +845,9 @@ async function collectFiles(ch, withNvs = !ch.keep) {
     return { list, spiffs };
 }
 
+/* One universal app per board: both voices are in it, the language goes into NVS. */
 function appKey(ch) {
-    const boardKey = ch.board === 'devkit' ? 'devkit' : 'jc3248';
-    return ch.lang === 'en' ? `${boardKey}en` : boardKey;
+    return ch.board === 'devkit' ? 'devkit' : 'jc3248';
 }
 
 function saveFile(data, name) {

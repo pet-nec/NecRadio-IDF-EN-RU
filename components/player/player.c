@@ -13,6 +13,7 @@
 #include "app_cores.h"
 #include "app_features.h"
 #include "board.h"
+#include "kit_cfg.h"
 #include "display.h"
 #include "esp_aac_dec.h"
 #include "esp_audio_simple_dec.h"
@@ -125,20 +126,50 @@ static void track_src_failed(int code)
 static void player_net_announce(int up, int force);
 static void player_net_mark_online(void);
 
-/* One language per image. player/CMakeLists.txt embeds data/ or data/en/ (and
- * clips/ or clips/en/) from NR_LANG_EN. Both sets do not fit the 3 MB app slot, so
- * these symbols are whichever set that build linked. g_kit.lang_en can differ on a
- * universal update image; the clips still follow the build. */
-extern const uint8_t _binary_hello_mp3_start[] asm("_binary_hello_mp3_start");
-extern const uint8_t _binary_hello_mp3_end[] asm("_binary_hello_mp3_end");
-extern const uint8_t _binary_hello_wav_start[] asm("_binary_hello_wav_start");
-extern const uint8_t _binary_hello_wav_end[] asm("_binary_hello_wav_end");
-extern const uint8_t _binary_net_lost_wav_start[] asm("_binary_net_lost_wav_start");
-extern const uint8_t _binary_net_lost_wav_end[] asm("_binary_net_lost_wav_end");
-extern const uint8_t _binary_net_ok_wav_start[] asm("_binary_net_ok_wav_start");
-extern const uint8_t _binary_net_ok_wav_end[] asm("_binary_net_ok_wav_end");
-extern const uint8_t _binary_doorbell_wav_start[] asm("_binary_doorbell_wav_start");
-extern const uint8_t _binary_doorbell_wav_end[] asm("_binary_doorbell_wav_end");
+/* Both voice sets are in every image (player/CMakeLists.txt): Russian from data/ and
+ * clips/, English from data/en/ and clips/en/ embedded as *_en.*. The set is picked at
+ * run time by g_kit.lang_en (NVS), like the screen and web page, so one universal
+ * update image speaks the language of each radio. */
+#define NR_CLIP_SYM(name)                                                          \
+    extern const uint8_t _binary_##name##_start[] asm("_binary_" #name "_start"); \
+    extern const uint8_t _binary_##name##_end[] asm("_binary_" #name "_end")
+NR_CLIP_SYM(hello_mp3);
+NR_CLIP_SYM(hello_wav);
+NR_CLIP_SYM(net_lost_wav);
+NR_CLIP_SYM(net_ok_wav);
+NR_CLIP_SYM(doorbell_wav);
+NR_CLIP_SYM(hello_en_mp3);
+NR_CLIP_SYM(hello_en_wav);
+NR_CLIP_SYM(net_lost_en_wav);
+NR_CLIP_SYM(net_ok_en_wav);
+NR_CLIP_SYM(doorbell_en_wav);
+
+typedef struct {
+    const uint8_t *start;
+    const uint8_t *end;
+} nr_clip_t;
+
+enum { CLIP_HELLO_MP3, CLIP_HELLO_WAV, CLIP_NET_LOST, CLIP_NET_OK, CLIP_DOORBELL, CLIP_COUNT };
+
+#define NR_CLIP(name) { _binary_##name##_start, _binary_##name##_end }
+static const nr_clip_t s_clips[2][CLIP_COUNT] = {
+    { NR_CLIP(hello_mp3), NR_CLIP(hello_wav), NR_CLIP(net_lost_wav), NR_CLIP(net_ok_wav),
+      NR_CLIP(doorbell_wav) },
+    { NR_CLIP(hello_en_mp3), NR_CLIP(hello_en_wav), NR_CLIP(net_lost_en_wav),
+      NR_CLIP(net_ok_en_wav), NR_CLIP(doorbell_en_wav) },
+};
+
+/* The clip of the radio's language. A clip missing from that set (a stub < 200 bytes)
+ * falls back to the other language rather than staying silent. */
+static const nr_clip_t *clip_get(int id)
+{
+    int en = g_kit.lang_en ? 1 : 0;
+    const nr_clip_t *c = &s_clips[en][id];
+    if ((size_t)(c->end - c->start) < 200) {
+        c = &s_clips[!en][id];
+    }
+    return c;
+}
 #define KIND_AAC  0
 #define KIND_MP3  1
 #define KIND_FLAC 2
@@ -4972,13 +5003,15 @@ static bool load_hello(uint8_t **buf, size_t *len)
             return true;
         }
     }
-    size_t n = (size_t)(_binary_hello_mp3_end - _binary_hello_mp3_start);
-    const uint8_t *src = _binary_hello_mp3_start;
-    const char *tag = "embedded hello.mp3";
+    const nr_clip_t *c = clip_get(CLIP_HELLO_MP3);
+    size_t n = (size_t)(c->end - c->start);
+    const uint8_t *src = c->start;
+    const char *tag = g_kit.lang_en ? "embedded EN hello.mp3" : "embedded RU hello.mp3";
     if (n < 200) {
-        n = (size_t)(_binary_hello_wav_end - _binary_hello_wav_start);
-        src = _binary_hello_wav_start;
-        tag = "embedded hello.wav";
+        c = clip_get(CLIP_HELLO_WAV);
+        n = (size_t)(c->end - c->start);
+        src = c->start;
+        tag = g_kit.lang_en ? "embedded EN hello.wav" : "embedded RU hello.wav";
     }
     if (n < 200) {
         return false;
@@ -5096,10 +5129,8 @@ static bool load_net_clip(int up, uint8_t **buf, size_t *len)
             *len = 0;
         }
     }
-    if (up) {
-        return load_embed(_binary_net_ok_wav_start, _binary_net_ok_wav_end, buf, len);
-    }
-    return load_embed(_binary_net_lost_wav_start, _binary_net_lost_wav_end, buf, len);
+    const nr_clip_t *c = clip_get(up ? CLIP_NET_OK : CLIP_NET_LOST);
+    return load_embed(c->start, c->end, buf, len);
 }
 
 static int wav_chunk(const uint8_t *p, size_t n, const char *id, size_t *off, size_t *sz)
@@ -5238,7 +5269,8 @@ static bool load_doorbell(uint8_t **buf, size_t *len)
             *len = 0;
         }
     }
-    return load_embed(_binary_doorbell_wav_start, _binary_doorbell_wav_end, buf, len);
+    const nr_clip_t *c = clip_get(CLIP_DOORBELL);
+    return load_embed(c->start, c->end, buf, len);
 }
 
 static void doorbell_task(void *arg)

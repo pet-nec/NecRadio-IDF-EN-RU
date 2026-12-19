@@ -13,3 +13,8 @@ else()
 endif()
 project(NecRadio)
 spiffs_create_partition_image(spiffs fs FLASH_IN_PROJECT)
+# Hourly chimes (chime/<lang>/mayak-HH-00.mp3, made by tools/make_chime.ps1) as a read-only
+# FAT image for the "storage" partition. A file on the SD card or USB stick still wins.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/chime")
+    fatfs_create_rawflash_image(storage chime FLASH_IN_PROJECT)
+endif()

@@ -74,9 +74,13 @@ try {
     exit 1
 }
 
-$up = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets?name=NecRadio-update.bin"
+# The image holds both voices. The -en copy is for English radios on 2.8.7 and older,
+# which still request NecRadio-update-en.bin.
 try {
-    Invoke-RestMethod -Method Post -Uri $up -Headers $hdr -InFile $File -ContentType 'application/octet-stream' | Out-Null
+    foreach ($assetName in @('NecRadio-update.bin', 'NecRadio-update-en.bin')) {
+        $up = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets?name=$assetName"
+        Invoke-RestMethod -Method Post -Uri $up -Headers $hdr -InFile $File -ContentType 'application/octet-stream' | Out-Null
+    }
 } catch {
     Write-Host "Релиз создан, но файл не загрузился: $($_.Exception.Message) $($_.ErrorDetails.Message)" -ForegroundColor Red
     Write-Host "Удаляю пустой релиз $tag..."

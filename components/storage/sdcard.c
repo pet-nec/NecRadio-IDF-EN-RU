@@ -7,6 +7,9 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_vfs_fat.h"
+#include "diskio_impl.h"
+#include "esp_partition.h"
+#include "ff.h"
 #include "sdmmc_cmd.h"
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
@@ -250,9 +253,175 @@ static bool mayak_scan(const char *dir, int hour, char *out, size_t n)
     return found;
 }
 
-bool sd_find_mayak(int hour, char *card_path, size_t n)
+/* Built-in chimes: partition "storage" (partitions.csv), a read-only FAT image made from
+ * chime/<lang>/ at build time. Mounted on first use. A radio whose partition table predates
+ * it (updated over the network only) has no such partition: the lookup then just fails.
+ *
+ * The partition is memory-mapped and FatFs reads its sectors with memcpy. It must NOT go
+ * through esp_partition_read (esp_vfs_fat_spiflash_mount_ro): a flash read turns the cache
+ * off, and the callers (ui task, httpd, the player's fetch task) have their stacks in PSRAM,
+ * which is unreachable without the cache - IDF asserts (cache_utils.c) and the radio
+ * rebooted on "Check now". Reading mapped flash goes through the cache: safe from any task. */
+#define CHIME_SECTOR 4096 /* CONFIG_FATFS_SECTOR_4096; fatfsgen --sector_size 4096 */
+enum { CHIME_FS_NONE, CHIME_FS_BUSY, CHIME_FS_OK, CHIME_FS_FAIL };
+static volatile int s_chime_fs;
+static portMUX_TYPE s_chime_fs_mux = portMUX_INITIALIZER_UNLOCKED;
+static const uint8_t *s_chime_map;
+static uint32_t s_chime_sectors;
+
+static DSTATUS chime_disk_init(BYTE pdrv)
 {
-    if ((!s_sd && !s_usb) || !card_path || n < 16 || hour < 0 || hour > 23) {
+    (void)pdrv;
+    return STA_PROTECT;
+}
+
+static DSTATUS chime_disk_status(BYTE pdrv)
+{
+    (void)pdrv;
+    return STA_PROTECT;
+}
+
+static DRESULT chime_disk_read(BYTE pdrv, BYTE *buff, uint32_t sector, UINT count)
+{
+    (void)pdrv;
+    if (!s_chime_map || sector >= s_chime_sectors || count > s_chime_sectors - sector) {
+        return RES_PARERR;
+    }
+    memcpy(buff, s_chime_map + (size_t)sector * CHIME_SECTOR, (size_t)count * CHIME_SECTOR);
+    return RES_OK;
+}
+
+static DRESULT chime_disk_write(BYTE pdrv, const BYTE *buff, uint32_t sector, UINT count)
+{
+    (void)pdrv;
+    (void)buff;
+    (void)sector;
+    (void)count;
+    return RES_WRPRT;
+}
+
+static DRESULT chime_disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
+{
+    (void)pdrv;
+    switch (cmd) {
+    case CTRL_SYNC:
+        return RES_OK;
+    case GET_SECTOR_COUNT:
+        *(LBA_t *)buff = s_chime_sectors;
+        return RES_OK;
+    case GET_SECTOR_SIZE:
+        *(WORD *)buff = CHIME_SECTOR;
+        return RES_OK;
+    case GET_BLOCK_SIZE:
+        *(DWORD *)buff = 1;
+        return RES_OK;
+    default:
+        return RES_PARERR;
+    }
+}
+
+static const ff_diskio_impl_t s_chime_disk = {
+    .init = chime_disk_init,
+    .status = chime_disk_status,
+    .read = chime_disk_read,
+    .write = chime_disk_write,
+    .ioctl = chime_disk_ioctl,
+};
+
+static esp_err_t chime_fs_mount_mapped(void)
+{
+    const esp_partition_t *part =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, "storage");
+    if (!part) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    const void *map = NULL;
+    esp_partition_mmap_handle_t map_handle;
+    esp_err_t err = esp_partition_mmap(part, 0, part->size, ESP_PARTITION_MMAP_DATA, &map, &map_handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    BYTE pdrv = FF_DRV_NOT_USED;
+    err = ff_diskio_get_drive(&pdrv);
+    if (err != ESP_OK) {
+        esp_partition_munmap(map_handle);
+        return err;
+    }
+    s_chime_map = map;
+    s_chime_sectors = part->size / CHIME_SECTOR;
+    ff_diskio_register(pdrv, &s_chime_disk);
+    char drv[3] = {(char)('0' + pdrv), ':', 0};
+    const esp_vfs_fat_conf_t conf = {
+        .base_path = CHIME_MOUNT,
+        .fat_drive = drv,
+        .max_files = 2,
+    };
+    FATFS *fs = NULL;
+    err = esp_vfs_fat_register_cfg(&conf, &fs);
+    if (err == ESP_OK) {
+        FRESULT fr = f_mount(fs, drv, 1);
+        if (fr == FR_OK) {
+            return ESP_OK;
+        }
+        ESP_LOGW(TAG, "storage partition: f_mount %d", (int)fr);
+        f_mount(NULL, drv, 0);
+        esp_vfs_fat_unregister_path(CHIME_MOUNT);
+        err = ESP_FAIL;
+    }
+    ff_diskio_unregister(pdrv);
+    s_chime_map = NULL;
+    s_chime_sectors = 0;
+    esp_partition_munmap(map_handle);
+    return err;
+}
+
+static bool chime_fs_mount(void)
+{
+    portENTER_CRITICAL(&s_chime_fs_mux);
+    int st = s_chime_fs;
+    if (st == CHIME_FS_NONE) {
+        s_chime_fs = CHIME_FS_BUSY;
+    }
+    portEXIT_CRITICAL(&s_chime_fs_mux);
+    if (st != CHIME_FS_NONE) {
+        return st == CHIME_FS_OK;  /* BUSY: the other caller mounts, this hour is skipped */
+    }
+    esp_err_t err = chime_fs_mount_mapped();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "built-in chimes mounted at " CHIME_MOUNT);
+    } else {
+        ESP_LOGI(TAG, "no built-in chimes (storage partition: %s)", esp_err_to_name(err));
+    }
+    s_chime_fs = (err == ESP_OK) ? CHIME_FS_OK : CHIME_FS_FAIL;
+    return err == ESP_OK;
+}
+
+/* /chime/<radio language>/mayak-HH-00.mp3, then the Russian set (the only one built in now). */
+static bool chime_find_builtin(int hour, char *out, size_t n)
+{
+    if (!chime_fs_mount()) {
+        return false;
+    }
+    const char *langs[] = {NR_LANG_CODE, "ru"};
+    for (size_t i = 0; i < sizeof(langs) / sizeof(langs[0]); i++) {
+        if (i > 0 && !strcmp(langs[i], langs[0])) {
+            continue;
+        }
+        char path[64];
+        snprintf(path, sizeof(path), CHIME_MOUNT "/%s/mayak-%02d-00.mp3", langs[i], hour);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            fclose(f);
+            strlcpy(out, path, n);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool sd_find_mayak_card(int hour, char *card_path, size_t n)
+{
+    if (!s_sd && !s_usb) {
         return false;
     }
     char direct[64];
@@ -277,6 +446,15 @@ bool sd_find_mayak(int hour, char *card_path, size_t n)
     return false;
 }
 
+/* A file on the SD card / USB stick wins (the user's own chimes), then the built-in set. */
+bool sd_find_mayak(int hour, char *card_path, size_t n)
+{
+    if (!card_path || n < 16 || hour < 0 || hour > 23) {
+        return false;
+    }
+    return sd_find_mayak_card(hour, card_path, n) || chime_find_builtin(hour, card_path, n);
+}
+
 void sd_vfs_from_card(const char *card_path, char *out, size_t n)
 {
     if (!card_path || !out || n < 8) {
@@ -285,7 +463,8 @@ void sd_vfs_from_card(const char *card_path, char *out, size_t n)
         }
         return;
     }
-    if (!strncmp(card_path, "/sd", 3) || !strncmp(card_path, "/usb", 4)) {
+    if (!strncmp(card_path, "/sd", 3) || !strncmp(card_path, "/usb", 4) ||
+        !strncmp(card_path, CHIME_MOUNT "/", sizeof(CHIME_MOUNT))) {
         strlcpy(out, card_path, n);
         return;
     }
@@ -782,6 +961,12 @@ static int sd_cmd0(spi_host_device_t host)
     if (spi_bus_add_device(host, &cfg, &dev) != ESP_OK) {
         return -1;
     }
+    /* SD_CS is a plain GPIO here: own the bus for the whole exchange, so a panel or touch
+     * transfer on a shared bus cannot run while the card is selected. */
+    if (spi_device_acquire_bus(dev, portMAX_DELAY) != ESP_OK) {
+        spi_bus_remove_device(dev);
+        return -1;
+    }
     gpio_set_level(SD_CS, 1);
     for (int i = 0; i < 12; i++) {
         (void)sd_spi_byte(dev, 0xFF);
@@ -800,20 +985,28 @@ static int sd_cmd0(spi_host_device_t host)
     }
     gpio_set_level(SD_CS, 1);
     (void)sd_spi_byte(dev, 0xFF);
+    spi_device_release_bus(dev);
     spi_bus_remove_device(dev);
     return r;
 }
 
-static void sd_idle_cs(void)
+/* others = also park the panel and touch CS high. Only in sd_init (boot): the display does
+ * not transfer yet and touch_init() runs later. At run time (sd_mount_once, every second
+ * while a card answers CMD0 but does not mount) touching them broke things: TFT_CS forced
+ * high in the middle of a CASET left the panel with the previous column window, so the
+ * next rectangle (the track line) was laid out 320 px wide - a skewed band of noise across
+ * the screen until the next full frame. gpio_config() on T_CS also detached the XPT2046
+ * hardware CS (spics_io_num) from the SPI peripheral, and touch stopped working. */
+static void sd_idle_cs(bool others)
 {
     uint64_t mask = 1ULL << SD_CS;
 #if defined(TFT_CS)
-    if (TFT_CS >= 0) {
+    if (others && TFT_CS >= 0) {
         mask |= 1ULL << TFT_CS;
     }
 #endif
 #if defined(T_CS)
-    if (T_CS >= 0) {
+    if (others && T_CS >= 0) {
         mask |= 1ULL << T_CS;
     }
 #endif
@@ -827,12 +1020,12 @@ static void sd_idle_cs(void)
     gpio_config(&io);
     gpio_set_level(SD_CS, 1);
 #if defined(TFT_CS)
-    if (TFT_CS >= 0) {
+    if (others && TFT_CS >= 0) {
         gpio_set_level(TFT_CS, 1);
     }
 #endif
 #if defined(T_CS)
-    if (T_CS >= 0) {
+    if (others && T_CS >= 0) {
         gpio_set_level(T_CS, 1);
     }
 #endif
@@ -853,7 +1046,7 @@ static bool sd_mount_once(void)
         .allocation_unit_size = 16 * 1024,
     };
     s_host.max_freq_khz = 4000;
-    sd_idle_cs();
+    sd_idle_cs(false);
     esp_err_t err = esp_vfs_fat_sdspi_mount(SD_MOUNT, &s_host, &s_slot, &mount, &s_card);
     if (err != ESP_OK) {
         if (s_card) {
@@ -921,7 +1114,7 @@ esp_err_t sd_init(void)
         snprintf(s_boot_msg, sizeof(s_boot_msg), "%s", TR("SD выкл", "SD off"));
         return ESP_ERR_NOT_SUPPORTED;
     }
-    sd_idle_cs();
+    sd_idle_cs(true);
     gpio_set_pull_mode((gpio_num_t)SD_MISO, GPIO_PULLUP_ONLY);
     vTaskDelay(pdMS_TO_TICKS(80));
 
@@ -985,7 +1178,7 @@ esp_err_t sd_init(void)
     err = ESP_FAIL;
     for (int f = 0; f < 3 && err != ESP_OK; f++) {
         host.max_freq_khz = khz[f];
-        sd_idle_cs();
+        sd_idle_cs(true);
         vTaskDelay(pdMS_TO_TICKS(50));
         for (int attempt = 1; attempt <= 2; attempt++) {
             err = esp_vfs_fat_sdspi_mount(SD_MOUNT, &host, &slot, &mount, &s_card);
