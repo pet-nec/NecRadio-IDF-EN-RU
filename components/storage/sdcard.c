@@ -254,14 +254,18 @@ static bool mayak_scan(const char *dir, int hour, char *out, size_t n)
 }
 
 /* Built-in chimes: partition "storage" (partitions.csv), a read-only FAT image made from
- * chime/<lang>/ at build time. Mounted on first use. A radio whose partition table predates
- * it (updated over the network only) has no such partition: the lookup then just fails.
+ * chime/<lang>/ at build time. Mounted at boot (chime_fs_start from sd_init). A radio whose
+ * partition table predates it (updated over the network only) has no such partition: the
+ * lookup then just fails.
  *
- * The partition is memory-mapped and FatFs reads its sectors with memcpy. It must NOT go
- * through esp_partition_read (esp_vfs_fat_spiflash_mount_ro): a flash read turns the cache
- * off, and the callers (ui task, httpd, the player's fetch task) have their stacks in PSRAM,
- * which is unreachable without the cache - IDF asserts (cache_utils.c) and the radio
- * rebooted on "Check now". Reading mapped flash goes through the cache: safe from any task. */
+ * The callers (ui task, httpd, the player's fetch task) have their stacks in PSRAM. Anything
+ * that switches the cache off or freezes it while such a task runs asserts in IDF and the
+ * radio reboots (it did on "Check now" and on the hourly chime):
+ *  - esp_partition_read / esp_vfs_fat_spiflash_mount_ro (flash read, cache off);
+ *  - esp_partition_mmap itself (the MMU update freezes the cache, esp_cache_utils.c).
+ * So the partition is mapped once by a short task with an internal-RAM stack (xTaskCreate),
+ * and FatFs reads sectors from the mapping with memcpy, through the cache: that part is safe
+ * from any task. */
 #define CHIME_SECTOR 4096 /* CONFIG_FATFS_SECTOR_4096; fatfsgen --sector_size 4096 */
 enum { CHIME_FS_NONE, CHIME_FS_BUSY, CHIME_FS_OK, CHIME_FS_FAIL };
 static volatile int s_chime_fs;
@@ -375,7 +379,22 @@ static esp_err_t chime_fs_mount_mapped(void)
     return err;
 }
 
-static bool chime_fs_mount(void)
+/* Runs with an internal-RAM stack (xTaskCreate): mmap and munmap may freeze the cache. */
+static void chime_mount_task(void *arg)
+{
+    (void)arg;
+    esp_err_t err = chime_fs_mount_mapped();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "built-in chimes mounted at " CHIME_MOUNT);
+    } else {
+        ESP_LOGI(TAG, "no built-in chimes (storage partition: %s)", esp_err_to_name(err));
+    }
+    s_chime_fs = (err == ESP_OK) ? CHIME_FS_OK : CHIME_FS_FAIL;
+    vTaskDelete(NULL);
+}
+
+/* Starts the mount once, does not wait. */
+static void chime_fs_start(void)
 {
     portENTER_CRITICAL(&s_chime_fs_mux);
     int st = s_chime_fs;
@@ -384,16 +403,21 @@ static bool chime_fs_mount(void)
     }
     portEXIT_CRITICAL(&s_chime_fs_mux);
     if (st != CHIME_FS_NONE) {
-        return st == CHIME_FS_OK;  /* BUSY: the other caller mounts, this hour is skipped */
+        return;
     }
-    esp_err_t err = chime_fs_mount_mapped();
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "built-in chimes mounted at " CHIME_MOUNT);
-    } else {
-        ESP_LOGI(TAG, "no built-in chimes (storage partition: %s)", esp_err_to_name(err));
+    if (xTaskCreate(chime_mount_task, "chimemnt", 4096, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "no task for the chime mount");
+        s_chime_fs = CHIME_FS_FAIL;
     }
-    s_chime_fs = (err == ESP_OK) ? CHIME_FS_OK : CHIME_FS_FAIL;
-    return err == ESP_OK;
+}
+
+static bool chime_fs_mount(void)
+{
+    chime_fs_start();
+    for (int i = 0; i < 200 && s_chime_fs == CHIME_FS_BUSY; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return s_chime_fs == CHIME_FS_OK;
 }
 
 /* /chime/<radio language>/mayak-HH-00.mp3, then the Russian set (the only one built in now). */
@@ -1108,6 +1132,7 @@ static void sd_watch_start(void)
 
 esp_err_t sd_init(void)
 {
+    chime_fs_start();  /* built-in chimes, independent of the SD card */
     strlcpy(s_boot_msg, TR("SD нет", "No SD"), sizeof(s_boot_msg));
     if (SD_CS < 0) {
         ESP_LOGW(TAG, "no SD pins on this board");
