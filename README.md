@@ -91,6 +91,3 @@ Network updates never change the partition table. A radio whose last USB flash w
 ## Third-party code
 
 - **TJpgDec R0.03** (`components/display/tjpgd/`), Copyright (C) 2021, ChaN: the JPEG decoder for station logos and weather clips. The source is unmodified, from [elm-chan.org](http://elm-chan.org/fsw/tjpgd/00index.html); the terms are in `components/display/tjpgd/LICENSE.txt`. Only `tjpgdcnf.h` is set for this project.
-- Versions up to and including 2.8.9 used a copy of TJpgDec with changes and a configuration file from [jRadio](https://github.com/jmper-ha/jradio), under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). Those files are no longer used, but they remain in the Git history and in the firmware of those releases.
-
-  Required Notice: Copyright (c) 2026 Denis Zheleznov (https://github.com/jmper-ha/jradio)
