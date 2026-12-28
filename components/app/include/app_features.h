@@ -37,7 +37,7 @@
 #  endif
 #endif
 #ifndef FW_VERSION
-#define FW_VERSION "2.8.11"
+#define FW_VERSION "2.8.12"
 #endif
 
 typedef enum {
