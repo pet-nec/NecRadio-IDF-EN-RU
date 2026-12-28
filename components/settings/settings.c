@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nr_svc.h"
 #include "nvs.h"
 
 static const char *TAG = "settings";
@@ -168,6 +169,7 @@ void settings_load(void)
         if (s.sd_mode < 0 || s.sd_mode > 3) {
             s.sd_mode = 0;
         }
+        g_nr_svc_off = (uint32_t)nvs_i(nvs, "svcOff", 0) & ((1u << NR_SVC_N) - 1);
         s.alarm_on = nvs_bool(nvs, "alOn", false);
         s.alarm_h = nvs_i(nvs, "alH", 7);
         s.alarm_m = nvs_i(nvs, "alM", 30);
@@ -266,6 +268,7 @@ void settings_save(void)
     nvs_set_i32(nvs, "bal", s.balance);
     nvs_set_u8(nvs, "soft", s.soft_start);
     nvs_set_i32(nvs, "sdMode", s.sd_mode);
+    nvs_set_i32(nvs, "svcOff", (int32_t)g_nr_svc_off);
     nvs_commit(nvs);
     nvs_close(nvs);
 }

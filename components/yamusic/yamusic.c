@@ -35,6 +35,7 @@
 #include "mbedtls/md.h"
 #include "nr_flash.h"
 #include "nr_lang.h"
+#include "nr_svc.h"
 #include "nvs.h"
 #include "player.h"
 #include "wifi_sta.h"
@@ -55,7 +56,8 @@ static const char *TAG = "yamusic";
 #define YA_STATION   "user:onyourwave"
 #define YA_FROM      "radio-mobile-user-onyourwave-default"
 #define YA_BUF_SZ    (192 * 1024)
-#define YA_QMAX      12
+#define YA_QMAX      12  /* tracks taken from one answer */
+#define YA_LMAX      50  /* track list: played ones (for "previous") and the next ones */
 #define YA_NVS       "yamusic"
 
 typedef struct {
@@ -64,6 +66,7 @@ typedef struct {
     char title[96];
     char artist[96];
     char cover[160]; /* avatars.yandex.net/...%% */
+    char batch[80];  /* wave batch it came with, for the feedback */
     int dur_ms;
     bool liked;
 } ya_track_t;
@@ -72,12 +75,14 @@ enum {
     C_WAVE = 1,
     C_PLAY,
     C_NEXT,
+    C_PREV,
     C_EOF,
     C_RESTART,
     C_LIKE,
     C_LOGIN,
     C_LOGOUT,
     C_CHECK,
+    C_AT = 100, /* + index in the track list */
 };
 
 typedef enum { YS_IDLE = 0, YS_LOADING, YS_ERROR } ya_state_t;
@@ -98,9 +103,11 @@ static int64_t s_login_next_us;
 static int s_login_int_s = 5;
 
 /* wave */
-EXT_RAM_BSS_ATTR static ya_track_t s_queue[YA_QMAX];
-static int s_qn;
-static int s_qi = -1;
+/* The track list. Only the yamusic task changes it, under s_mux (the UI / web read it) */
+EXT_RAM_BSS_ATTR static ya_track_t s_queue[YA_LMAX];
+EXT_RAM_BSS_ATTR static ya_track_t s_new[YA_QMAX]; /* an answer being parsed */
+static volatile int s_qn;
+static volatile int s_qi = -1;
 EXT_RAM_BSS_ATTR static char s_batch[80];
 static bool s_radio_started;
 
@@ -254,6 +261,9 @@ static bool owns(void)
 
 static void take_source(void)
 {
+    if (!nr_svc_on(SRC_YANDEX)) {
+        return; /* nothing starts: the play call is refused as well */
+    }
     if (player_source() != SRC_YANDEX) {
         player_exclusive_source(SRC_YANDEX);
         player_set_source(SRC_YANDEX);
@@ -457,8 +467,9 @@ static void login_poll(void)
 static void feedback(const char *type, const ya_track_t *t, int played_s)
 {
     char path[160];
-    if (s_batch[0]) {
-        snprintf(path, sizeof(path), "/rotor/station/" YA_STATION "/feedback?batch-id=%s", s_batch);
+    const char *batch = t && t->batch[0] ? t->batch : s_batch;
+    if (batch[0]) {
+        snprintf(path, sizeof(path), "/rotor/station/" YA_STATION "/feedback?batch-id=%s", batch);
     } else {
         snprintf(path, sizeof(path), "/rotor/station/" YA_STATION "/feedback");
     }
@@ -480,6 +491,29 @@ static void feedback(const char *type, const ya_track_t *t, int played_s)
     if (st != 200) {
         ESP_LOGW(TAG, "feedback %s: HTTP %d", type, st);
     }
+}
+
+/* Adds s_new[0..n) to the list and makes the first of them current. restart = the wave
+ * begins anew: what was not played yet goes away, the played tracks stay. */
+static void list_append(int n, bool restart)
+{
+    lock();
+    int keep = s_qn;
+    if (restart) {
+        keep = s_qi >= 0 && s_qi < s_qn ? s_qi + 1 : 0;
+        if (keep > 0 && !strcmp(s_queue[keep - 1].id, s_new[0].id)) {
+            keep--;
+        }
+    }
+    int drop = keep + n - YA_LMAX;
+    if (drop > 0) {
+        memmove(s_queue, s_queue + drop, (size_t)(keep - drop) * sizeof(s_queue[0]));
+        keep -= drop;
+    }
+    memcpy(s_queue + keep, s_new, (size_t)n * sizeof(s_queue[0]));
+    s_qn = keep + n;
+    s_qi = keep;
+    unlock();
 }
 
 static bool fetch_tracks(const char *after_id)
@@ -513,7 +547,7 @@ static bool fetch_tracks(const char *after_id)
         if (!tr) {
             continue;
         }
-        ya_track_t *t = &s_queue[n];
+        ya_track_t *t = &s_new[n];
         memset(t, 0, sizeof(*t));
         jstr(tr, "id", t->id, sizeof(t->id));
         if (!t->id[0]) {
@@ -550,12 +584,14 @@ static bool fetch_tracks(const char *after_id)
         set_err(TR("Волна пуста", "Wave is empty"));
         return false;
     }
-    s_qn = n;
-    s_qi = 0;
     if (batch[0]) {
         strlcpy(s_batch, batch, sizeof(s_batch));
     }
-    ESP_LOGI(TAG, "wave: %d tracks, batch %s", n, s_batch);
+    for (int i = 0; i < n; i++) {
+        strlcpy(s_new[i].batch, s_batch, sizeof(s_new[i].batch));
+    }
+    list_append(n, !after_id || !after_id[0]);
+    ESP_LOGI(TAG, "wave: +%d tracks, list %d, batch %s", n, s_qn, s_batch);
     return true;
 }
 
@@ -732,7 +768,8 @@ static esp_err_t resolve(const ya_track_t *t, char *url, size_t n)
     return ESP_OK;
 }
 
-static void play_current(void)
+/* back: a track that gives no link is passed over towards the start of the list */
+static void play_current(bool back)
 {
     char *url = heap_caps_malloc(512, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!url) {
@@ -771,8 +808,14 @@ static void play_current(void)
             set_err(TR("Нужно войти заново", "Sign in again"));
             break;
         }
-        ESP_LOGW(TAG, "track %s: no link, next", t->id);
-        if (++s_qi >= s_qn) {
+        ESP_LOGW(TAG, "track %s: no link, %s", t->id, back && s_qi > 0 ? "previous" : "next");
+        if (back && s_qi > 0) {
+            s_qi = s_qi - 1;
+            continue;
+        }
+        back = false;
+        s_qi = s_qi + 1;
+        if (s_qi >= s_qn) {
             char last[24];
             strlcpy(last, t->id, sizeof(last));
             if (!fetch_tracks(last)) {
@@ -789,7 +832,7 @@ static void play_current(void)
 static bool ready_for_net(void)
 {
     if (!s_token[0]) {
-        set_err(TR("Войдите: веб → ЯНДЕКС", "Sign in: web → YANDEX"));
+        set_err(TR("Войдите: веб → Яндекс", "Sign in: web → Yandex"));
         return false;
     }
     if (!wifi_sta_ready()) {
@@ -816,7 +859,7 @@ static void do_wave(void)
         feedback("radioStarted", NULL, 0);
         s_radio_started = true;
     }
-    play_current();
+    play_current(false);
 }
 
 static void do_next(bool finished)
@@ -838,14 +881,36 @@ static void do_next(bool finished)
     }
     char last[24];
     strlcpy(last, s_queue[s_qi >= 0 && s_qi < s_qn ? s_qi : s_qn - 1].id, sizeof(last));
-    s_qi++;
-    if (s_qi >= s_qn) {
+    if (s_qi + 1 >= s_qn) {
         set_state(YS_LOADING);
         if (!fetch_tracks(last)) {
-            return;
+            return; /* the current track stays, NEXT tries again */
         }
+    } else {
+        s_qi = s_qi + 1;
     }
-    play_current();
+    play_current(false);
+}
+
+/* no "skip" feedback here: going back is not a dislike */
+static void do_prev(void)
+{
+    if (s_qn <= 0 || s_qi < 0 || !ready_for_net()) {
+        return;
+    }
+    if (s_qi > 0) {
+        s_qi = s_qi - 1;
+    }
+    play_current(true); /* the first track of the list: from its start */
+}
+
+static void do_at(int idx)
+{
+    if (idx < 0 || idx >= s_qn || !ready_for_net()) {
+        return;
+    }
+    s_qi = idx;
+    play_current(false);
 }
 
 static void do_like(void)
@@ -900,7 +965,7 @@ static void ya_task(void *arg)
             break;
         case C_PLAY:
             if (s_qi >= 0 && s_qi < s_qn && ready_for_net()) {
-                play_current();
+                play_current(false);
             } else {
                 do_wave();
             }
@@ -908,12 +973,15 @@ static void ya_task(void *arg)
         case C_NEXT:
             do_next(false);
             break;
+        case C_PREV:
+            do_prev();
+            break;
         case C_EOF:
             do_next(true);
             break;
         case C_RESTART:
             if (s_qi >= 0 && s_qi < s_qn && ready_for_net()) {
-                play_current();
+                play_current(false);
             }
             break;
         case C_LIKE:
@@ -933,8 +1001,10 @@ static void ya_task(void *arg)
             s_uid[0] = 0;
             unlock();
             token_save();
+            lock();
             s_qn = 0;
             s_qi = -1;
+            unlock();
             s_radio_started = false;
             set_state(YS_IDLE);
             ESP_LOGI(TAG, "account unlinked");
@@ -945,6 +1015,9 @@ static void ya_task(void *arg)
             }
             break;
         default:
+            if (cmd >= C_AT) {
+                do_at(cmd - C_AT);
+            }
             break;
         }
     }
@@ -1014,6 +1087,49 @@ void ya_next(void)
 {
     take_source();
     post(C_NEXT);
+}
+
+static volatile int s_sfail;
+
+void ya_prev(void)
+{
+    s_sfail = 0;
+    take_source();
+    post(C_PREV);
+}
+
+void ya_play_at(int idx)
+{
+    if (idx < 0 || idx >= s_qn) {
+        return;
+    }
+    s_sfail = 0;
+    take_source();
+    post(C_AT + idx);
+}
+
+int ya_list_count(void)
+{
+    return s_qn;
+}
+
+int ya_list_index(void)
+{
+    return player_source() == SRC_YANDEX ? s_qi : -1;
+}
+
+void ya_list_row(int idx, char *out, size_t n)
+{
+    out[0] = 0;
+    if (!s_mux) {
+        return;
+    }
+    lock();
+    if (idx >= 0 && idx < s_qn) {
+        const ya_track_t *t = &s_queue[idx];
+        snprintf(out, n, "%s%s%s", t->artist, t->artist[0] ? " - " : "", t->title);
+    }
+    unlock();
 }
 
 void ya_restart(void)
@@ -1087,8 +1203,6 @@ bool ya_linked(void)
     return s_token[0] != 0;
 }
 
-static volatile int s_sfail;
-
 void ya_track_eof(void)
 {
     s_sfail = 0;
@@ -1130,7 +1244,7 @@ const char *ya_status_text(void)
         return s_err;
     }
     if (!s_token[0]) {
-        return TR("Войдите: веб → ЯНДЕКС", "Sign in: web → YANDEX");
+        return TR("Войдите: веб → Яндекс", "Sign in: web → Yandex");
     }
     if (owns()) {
         if (player_is_paused()) {
@@ -1219,8 +1333,20 @@ void ya_status_json(char *buf, size_t n)
     len = put_json_str(buf, len, n, cur.artist);
     len += (size_t)snprintf(buf + len, n - len, ",\"cover\":");
     len = put_json_str(buf, len, n, cover);
-    if (len < n) {
-        snprintf(buf + len, n - len, ",\"liked\":%s,\"pos\":%d,\"dur\":%d,\"vol\":%d}", cur.liked ? "true" : "false",
-                 pos, dur, player_volume());
+    if (len + 128 >= n) {
+        strlcpy(buf, "{}", n);
+        return;
     }
+    len += (size_t)snprintf(buf + len, n - len, ",\"liked\":%s,\"pos\":%d,\"dur\":%d,\"vol\":%d,\"qi\":%d,\"queue\":[",
+                            cur.liked ? "true" : "false", pos, dur, player_volume(), ya_list_index());
+    lock();
+    for (int i = 0; i < s_qn && len + 440 < n; i++) { /* a row: two strings of 95, escaped */
+        len += (size_t)snprintf(buf + len, n - len, i ? ",[" : "[");
+        len = put_json_str(buf, len, n, s_queue[i].artist);
+        len += (size_t)snprintf(buf + len, n - len, ",");
+        len = put_json_str(buf, len, n, s_queue[i].title);
+        len += (size_t)snprintf(buf + len, n - len, ",%d]", s_queue[i].dur_ms / 1000);
+    }
+    unlock();
+    strlcpy(buf + len, "]}", n - len);
 }

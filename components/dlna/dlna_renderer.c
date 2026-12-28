@@ -25,6 +25,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "nr_svc.h"
 #include "player.h"
 #include "wifi_sta.h"
 
@@ -691,6 +692,9 @@ static esp_err_t h_ctrl(httpd_req_t *req)
 {
     svc_t svc = (svc_t)(intptr_t)req->user_ctx;
     char act[48];
+    if (!nr_svc_on(SRC_DLNA)) {
+        return soap_fault(req, 701, "Transition not available");
+    }
     if (!soap_action(req, act, sizeof(act))) {
         return soap_fault(req, 401, "Invalid Action");
     }
@@ -782,7 +786,7 @@ static int ssdp_open(void)
     return s;
 }
 
-static void ssdp_notify_all(int s, const char *ip)
+static void ssdp_notify_all(int s, const char *ip, const char *nts)
 {
     struct sockaddr_in to = {0};
     to.sin_family = AF_INET;
@@ -796,9 +800,9 @@ static void ssdp_notify_all(int s, const char *ip)
         int n = snprintf(pkt, sizeof(pkt),
                          "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
                          "CACHE-CONTROL: max-age=%d\r\nLOCATION: http://%s/dlna/dmr.xml\r\n"
-                         "NT: %s\r\nNTS: ssdp:alive\r\nSERVER: ESP-IDF UPnP/1.0 NecRadio/" FW_VERSION "\r\n"
+                         "NT: %s\r\nNTS: %s\r\nSERVER: ESP-IDF UPnP/1.0 NecRadio/" FW_VERSION "\r\n"
                          "USN: %s\r\n\r\n",
-                         SSDP_AGE, ip, nt, usn);
+                         SSDP_AGE, ip, nt, nts, usn);
         sendto(s, pkt, n, 0, (struct sockaddr *)&to, sizeof(to));
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -877,8 +881,12 @@ static void ssdp_task(void *arg)
     int64_t next_alive = 0;
     char *buf = heap_caps_malloc(1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     for (;;) {
-        if (!wifi_sta_ready()) {
+        const bool off = !nr_svc_on(SRC_DLNA); /* switched off: not seen in the network */
+        if (off || !wifi_sta_ready()) {
             if (s >= 0) {
+                if (off && ip[0]) {
+                    ssdp_notify_all(s, ip, "ssdp:byebye");
+                }
                 close(s);
                 s = -1;
             }
@@ -907,7 +915,7 @@ static void ssdp_task(void *arg)
         }
         int64_t now = esp_timer_get_time();
         if (now >= next_alive) {
-            ssdp_notify_all(s, ip);
+            ssdp_notify_all(s, ip, "ssdp:alive");
             /* twice at start (UDP may be lost), then every 5 minutes */
             next_alive = now + (next_alive == 0 ? 3000000LL : 300000000LL);
         }

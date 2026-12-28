@@ -1,3 +1,4 @@
+#include "nr_svc.h"
 #include "board.h"
 #include "kit_cfg.h"
 #include "driver/gpio.h"
@@ -7,6 +8,8 @@
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+
+volatile uint32_t g_nr_svc_off; /* nr_svc.h */
 
 static const char *TAG = "board";
 

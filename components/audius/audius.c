@@ -40,6 +40,7 @@
 #include "logo.h"
 #include "nr_flash.h"
 #include "nr_lang.h"
+#include "nr_svc.h"
 #include "nvs.h"
 #include "player.h"
 #include "wifi_sta.h"
@@ -207,6 +208,9 @@ static bool owns(void)
 
 static void take_source(void)
 {
+    if (!nr_svc_on(SRC_AUDIUS)) {
+        return; /* nothing starts: the play call is refused as well */
+    }
     if (player_source() != SRC_AUDIUS) {
         player_exclusive_source(SRC_AUDIUS);
         player_set_source(SRC_AUDIUS);

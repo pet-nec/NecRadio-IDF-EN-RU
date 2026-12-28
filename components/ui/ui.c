@@ -6,6 +6,7 @@
 #include "clock.h"
 #include "display.h"
 #include "dlna.h"
+#include "nr_svc.h"
 #include "yamusic.h"
 #include "audius.h"
 #include "jamendo.h"
@@ -75,7 +76,8 @@ static const char *k_tab_lab_en[] = {
 enum { TAB_ALL_N = sizeof(k_all_tabs) / sizeof(k_all_tabs[0]) };
 
 /* Tabs of modules not chosen in the flasher (FM, BT, SD-USB) are left out: the list is
- * built once from g_kit, so a universal update image follows the kit stored in NVS. */
+ * built from g_kit, so a universal update image follows the kit stored in NVS. Services
+ * switched off in the web page are left out too: ui_services_tick() has it built again. */
 static ui_mode_t s_tabs[TAB_ALL_N];
 static const char *s_tab_lab[TAB_ALL_N];
 static int s_tab_cnt;
@@ -83,9 +85,15 @@ static int s_tab_cnt;
 static int mode_avail(ui_mode_t m)
 {
     switch (m) {
-    case UI_FM: return KIT_FM;
-    case UI_BT: return KIT_BT;
-    case UI_SD: return KIT_SD_USB;
+    case UI_LIST:
+    case UI_SEARCH: return nr_svc_on(SRC_STREAM);
+    case UI_FM: return KIT_FM && nr_svc_on(SRC_FM);
+    case UI_BT: return KIT_BT && nr_svc_on(SRC_BT);
+    case UI_SD: return KIT_SD_USB && nr_svc_on(SRC_SD);
+    case UI_DLNA: return nr_svc_on(SRC_DLNA);
+    case UI_YA: return nr_svc_on(SRC_YANDEX);
+    case UI_AU: return nr_svc_on(SRC_AUDIUS);
+    case UI_JA: return nr_svc_on(SRC_JAMENDO);
     default: return 1;
     }
 }
@@ -112,9 +120,9 @@ static int tab_count(void)
 static int pick_avail(int i)
 {
     switch (i) {
-    case 0: return KIT_FM;
-    case 1: return KIT_BT;
-    case 2: return KIT_SD_USB;
+    case 0: return mode_avail(UI_FM);
+    case 1: return mode_avail(UI_BT);
+    case 2: return mode_avail(UI_SD);
     default: return 1;
     }
 }
@@ -183,6 +191,9 @@ static int s_enc_aux;  /* 1 station browse, 2 FM tuning, 3 BT tracks, ENC_AUX_BT
 #define ENC_AUX_BTN    4      /* Yandex / Audius / Jamendo: the knob moves a cursor over the buttons */
 #define ENC_AUX_BTN_MS 10000  /* untouched this long: back to volume */
 static int s_svc_sel;         /* index in k_svc_btn */
+static int s_ya_list;         /* Yandex tab: the track list is open instead of the player */
+static int s_ya_sel;          /* its cursor */
+static int s_ya_cur;          /* the track that played when it was drawn last */
 static TickType_t s_enc_aux_at;
 static int s_clock_edit;
 static int s_setup_ap;
@@ -355,6 +366,7 @@ static void enter_mode(ui_mode_t m)
     }
     s_mode = m;
     s_enc_aux = 0;
+    s_ya_list = 0;
     s_clock_edit = 0;
     reset_nav();
     if (m == UI_LIST) {
@@ -875,7 +887,7 @@ static void alarm_fire(void)
     if (st < 0 || st >= stations_count() || !stations_is_stream(st)) {
         st = stations_boot_index();
     }
-    player_play_index(st);
+    player_play_alarm(st);
 }
 
 static void ui_chime_tick(void)
@@ -1185,7 +1197,7 @@ static void draw_bt(void)
 
 /* the cursor's way over the buttons, top to bottom as drawn */
 static const uint8_t k_svc_btn[] = {YA_BTN_PWR,  YA_BTN_PREV, YA_BTN_PLAY, YA_BTN_STOP,
-                                    YA_BTN_NEXT, YA_BTN_HOME, YA_BTN_WAVE, YA_BTN_MENU};
+                                    YA_BTN_NEXT, YA_BTN_HOME, YA_BTN_WAVE, YA_BTN_LIST, YA_BTN_MENU};
 #define SVC_BTN_N    ((int)sizeof(k_svc_btn))
 #define SVC_SEL_PLAY 2
 
@@ -1194,8 +1206,77 @@ static int svc_focus(void)
     return s_enc_aux == ENC_AUX_BTN ? k_svc_btn[s_svc_sel] : 0;
 }
 
+static bool ya_list_open(void)
+{
+    return s_ya_list && s_mode == UI_YA && !s_setup_ap;
+}
+
+static void ya_list_move(int step, bool wrap)
+{
+    int n = ya_list_count();
+    if (n <= 0) {
+        s_ya_sel = 0;
+        return;
+    }
+    s_ya_sel += step;
+    if (s_ya_sel < 0) {
+        s_ya_sel = wrap ? n - 1 : 0;
+    } else if (s_ya_sel >= n) {
+        s_ya_sel = wrap ? 0 : n - 1;
+    }
+}
+
+static void ya_list_page(int dir)
+{
+    int first = (s_ya_sel / YA_LIST_ROWS + dir) * YA_LIST_ROWS;
+    if (first >= 0 && first < ya_list_count()) {
+        s_ya_sel = first;
+    }
+}
+
+static void ya_list_show(void)
+{
+    s_enc_aux = 0;
+    s_ya_list = 1;
+    s_ya_cur = ya_list_index();
+    s_ya_sel = s_ya_cur;
+    ya_list_move(0, false);
+}
+
+static void ya_list_play(int idx)
+{
+    if (idx >= 0 && idx < ya_list_count()) {
+        ya_play_at(idx);
+        s_ya_list = 0; /* back to the player */
+    }
+}
+
+static void draw_ya_list(void)
+{
+    int cur = ya_list_index();
+    if (cur != s_ya_cur) { /* the next track: the cursor goes along unless it was moved away */
+        if (s_ya_sel == s_ya_cur) {
+            s_ya_sel = cur;
+        }
+        s_ya_cur = cur;
+    }
+    ya_list_move(0, false);
+    display_ya_list_t info = {
+        .pwr_on = player_source() == SRC_YANDEX && (player_is_playing() || player_is_paused()),
+        .count = ya_list_count(),
+        .current = cur,
+        .cursor = s_ya_sel,
+        .row = ya_list_row,
+    };
+    display_draw_ya_list(&info);
+}
+
 static void draw_ya(void)
 {
+    if (ya_list_open()) {
+        draw_ya_list();
+        return;
+    }
     int pos = 0, dur = 0, pm = -1;
     int progress = -1;
     if (player_source() == SRC_YANDEX && player_track_pos(&pos, &dur, &pm)) {
@@ -1212,6 +1293,7 @@ static void draw_ya(void)
         .cover_side = logo_cover_side(),
         .volume = player_volume(),
         .focus = svc_focus(),
+        .list_btn = !s_setup_ap,
     };
     display_draw_ya(&info);
 }
@@ -2532,10 +2614,11 @@ static void svc_act(int btn)
         break;
     }
     case YA_BTN_WAVE: SVC(ya_wave, au_genre_next, ja_genre_next); break; /* genre after genre, then the favourites */
-    case YA_BTN_PREV: SVC(ya_restart, au_prev, ja_prev); break;
+    case YA_BTN_PREV: SVC(ya_prev, au_prev, ja_prev); break;
     case YA_BTN_PLAY: SVC(ya_pp, au_pp, ja_pp); break;
     case YA_BTN_STOP: SVC(ya_stop, au_stop, ja_stop); break;
     case YA_BTN_NEXT: SVC(ya_next, au_next, ja_next); break;
+    case YA_BTN_LIST: ya_list_show(); break; /* Yandex only */
     case YA_BTN_HOME: go_home(); break;
     case YA_BTN_MENU:
         s_enc_aux = 0;
@@ -2550,6 +2633,17 @@ static int hit_svc(int x, int y)
 {
     if (y >= SRC_PWR_Y && y < SRC_PWR_Y + SRC_PWR_H && x >= SRC_PWR_X && x < SRC_PWR_X + SRC_PWR_W) {
         svc_act(YA_BTN_PWR);
+        return 1;
+    }
+    if (ya_list_open()) {
+        int r = display_ya_list_hit(x, y);
+        switch (r) {
+        case 0: return hit_nav(x, y);
+        case YA_LIST_PGUP: ya_list_page(-1); break;
+        case YA_LIST_PGDN: ya_list_page(1); break;
+        case YA_LIST_BACK: s_ya_list = 0; break;
+        default: ya_list_play(s_ya_sel / YA_LIST_ROWS * YA_LIST_ROWS + r - YA_LIST_ROW1); break;
+        }
         return 1;
     }
     int b = display_ya_hit(x, y);
@@ -3079,6 +3173,8 @@ void ui_on_swipe(int dir)
         fm_tune_by(dir > 0 ? 10 : -10);
     } else if (s_mode == UI_DLNA) {
         dlna_page(dir < 0 ? 1 : -1);
+    } else if (ya_list_open()) {
+        ya_list_page(dir < 0 ? 1 : -1);
     } else if (s_mode == UI_WEATHER) {
         go_next_tab();
     } else if (s_mode == UI_MAIN) {
@@ -3212,7 +3308,7 @@ static void main_skip(int dir)
     }
     play_source_t src = player_source();
     if (src == SRC_YANDEX) {
-        (dir > 0 ? ya_next() : ya_restart());
+        (dir > 0 ? ya_next() : ya_prev());
         return;
     }
     if (src == SRC_AUDIUS) {
@@ -3269,7 +3365,7 @@ static void main_browse(int dir)
     }
     play_source_t src = player_source();
     if (src == SRC_YANDEX) {
-        (dir > 0 ? ya_next() : ya_restart());
+        (dir > 0 ? ya_next() : ya_prev());
         return;
     }
     if (src == SRC_AUDIUS) {
@@ -3553,11 +3649,15 @@ static void handle_enc_turn(int step)
     case UI_YA:
     case UI_AU:
     case UI_JA:
-        if (s_enc_aux == ENC_AUX_BTN) {
+        if (ya_list_open()) {
+            ya_list_move(step > 0 ? 1 : -1, true);
+        } else if (s_enc_aux == ENC_AUX_BTN) {
             enc_touch();
             do {
                 s_svc_sel = (s_svc_sel + (step > 0 ? 1 : SVC_BTN_N - 1)) % SVC_BTN_N;
-            } while (!display_touch_ui() && (k_svc_btn[s_svc_sel] == YA_BTN_HOME || k_svc_btn[s_svc_sel] == YA_BTN_MENU));
+            } while ((!display_touch_ui() &&
+                      (k_svc_btn[s_svc_sel] == YA_BTN_HOME || k_svc_btn[s_svc_sel] == YA_BTN_MENU)) ||
+                     (s_mode != UI_YA && k_svc_btn[s_svc_sel] == YA_BTN_LIST));
         } else {
             enc_vol(step);
         }
@@ -3771,7 +3871,9 @@ static void handle_enc_clicks(int n)
     case UI_YA:
     case UI_AU:
     case UI_JA: /* 2 clicks = home, above */
-        if (n == 1) {
+        if (ya_list_open() && n == 1) {
+            ya_list_play(s_ya_sel);
+        } else if (n == 1) {
             svc_act(s_enc_aux == ENC_AUX_BTN ? k_svc_btn[s_svc_sel] : YA_BTN_PLAY);
         } else if (n == 3) {
             svc_act(s_mode == UI_YA ? YA_BTN_PREV : YA_BTN_WAVE);
@@ -3879,6 +3981,11 @@ static void handle_enc_long(void)
     }
     if (s_mode == UI_FM) {
         s_enc_aux = 2;
+        ui_redraw();
+        return;
+    }
+    if (ya_list_open()) {
+        s_ya_list = 0;
         ui_redraw();
         return;
     }
@@ -4043,7 +4150,7 @@ static int ir_cursor_ctx(void)
     case UI_YA:
     case UI_AU:
     case UI_JA:
-        return s_enc_aux == ENC_AUX_BTN;
+        return s_enc_aux == ENC_AUX_BTN || ya_list_open();
     default:
         return 0;
     }
@@ -4072,6 +4179,8 @@ static void ir_back(void)
         s_clock_edit = 0;
     } else if (s_mode == UI_DLNA && !dlna_on_servers()) {
         dlna_go_up();  /* parent folder; from the top folder - the server list */
+    } else if (ya_list_open()) {
+        s_ya_list = 0;
     } else if (s_enc_aux) {
         s_enc_aux = 0;
     } else if (s_mode != UI_MAIN) {
@@ -4303,6 +4412,23 @@ static void ui_follow_source(void)
     }
 }
 
+/* UI task only: the tab list must not change in the middle of a drawing */
+static void ui_services_tick(void)
+{
+    static uint32_t last;
+    uint32_t off = g_nr_svc_off;
+    if (off == last) {
+        return;
+    }
+    last = off;
+    s_tab_cnt = 0;
+    s_menu_sel = 0;
+    if (!mode_avail(s_mode)) {
+        go_home();
+    }
+    s_need_draw = 1;
+}
+
 static void ui_task(void *arg)
 {
     (void)arg;
@@ -4316,6 +4442,7 @@ static void ui_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
+        ui_services_tick();
         ui_drain_input();
         ui_follow_source();
         int fm_vu_off = ui_fm_vu_off();

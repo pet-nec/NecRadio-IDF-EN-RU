@@ -1,3 +1,4 @@
+#include "nr_svc.h"
 #include "esp_attr.h"
 #include "player.h"
 
@@ -3836,13 +3837,68 @@ void player_usb_session_end(void)
     }
 }
 
-void player_play_url(const char *url)
+/* the source the PLAY button starts when the current one is switched off */
+static play_source_t svc_first_source(void)
+{
+    static const play_source_t k_order[] = {SRC_STREAM, SRC_YANDEX, SRC_AUDIUS, SRC_JAMENDO,
+                                            SRC_SD, SRC_DLNA, SRC_FM, SRC_BT};
+    for (size_t i = 0; i < sizeof(k_order) / sizeof(k_order[0]); i++) {
+        play_source_t s = k_order[i];
+        if (nr_svc_on(s) && !(s == SRC_SD && !KIT_SD_USB) && !(s == SRC_FM && !KIT_FM) &&
+            !(s == SRC_BT && !KIT_BT)) {
+            return s;
+        }
+    }
+    return SRC_STREAM;
+}
+
+static void svc_src_fix(void)
+{
+    if (!s_playing && !nr_svc_on(s_src)) {
+        s_src = svc_first_source();
+    }
+}
+
+/* true = the service is switched off in the web page, do not start it */
+static bool svc_refused(play_source_t src)
+{
+    if (nr_svc_on(src)) {
+        return false;
+    }
+    ESP_LOGW(TAG, "source %d is switched off in the settings", (int)src);
+    svc_src_fix();
+    return true;
+}
+
+void player_service_changed(play_source_t svc)
+{
+    if (!nr_svc_on(svc)) {
+        if (svc == SRC_FM) {
+            if (fm_is_on()) {
+                fm_stop();
+                persist_schedule(false); /* fm_stop() works later, s_src is changed below */
+            }
+        } else if (svc == SRC_BT) {
+            if (bt_is_on()) {
+                bt_link_stop();
+            }
+        } else if (s_src == svc) {
+            player_source_power(svc, false);
+        }
+    }
+    svc_src_fix();
+}
+
+static void play_url(const char *url, bool force)
 {
     if (!url || !url[0]) {
         return;
     }
-    usb_play_stop();
     play_source_t next = strncmp(url, "sd:", 3) == 0 ? SRC_SD : SRC_STREAM;
+    if (!force && svc_refused(next)) {
+        return;
+    }
+    usb_play_stop();
     player_exclusive_source(next);
     s_abort = 1;
     s_main_paused = 0;
@@ -3865,9 +3921,14 @@ void player_play_url(const char *url)
     }
 }
 
+void player_play_url(const char *url)
+{
+    play_url(url, false);
+}
+
 static void play_http_src(const char *url, play_source_t src)
 {
-    if (!url || !url[0]) {
+    if (!url || !url[0] || svc_refused(src)) {
         return;
     }
     usb_play_stop();
@@ -3954,10 +4015,13 @@ bool player_is_paused(void)
     return s_playing && s_main_paused;
 }
 
-void player_play_index(int idx)
+static void play_index(int idx, bool force)
 {
     const char *url = stations_url(idx);
     if (!url || !url[0]) {
+        return;
+    }
+    if (!force && svc_refused(strncmp(url, "sd:", 3) == 0 ? SRC_SD : SRC_STREAM)) {
         return;
     }
     if (strncmp(url, "mqtt:", 5) == 0) {
@@ -3973,12 +4037,22 @@ void player_play_index(int idx)
         stations_remember(idx);
     }
     ESP_LOGI(TAG, "station %d %s", idx, stations_name(idx));
-    player_play_url(url);
+    play_url(url, force);
+}
+
+void player_play_index(int idx)
+{
+    play_index(idx, false);
+}
+
+void player_play_alarm(int idx)
+{
+    play_index(idx, true);
 }
 
 void player_play_sd(int idx)
 {
-    if (sd_file_is_dir(idx)) {
+    if (sd_file_is_dir(idx) || svc_refused(SRC_SD)) {
         return;
     }
     const char *path = sd_file_path(idx);
@@ -4124,6 +4198,9 @@ void player_source_power(play_source_t src, bool on)
      * keep playing what plays now instead of switching to silence */
     if ((src == SRC_FM && !KIT_FM) || (src == SRC_BT && !KIT_BT) ||
         (src == SRC_SD && !KIT_SD_USB)) {
+        return;
+    }
+    if (svc_refused(src)) {
         return;
     }
     if (src == SRC_STREAM) {
@@ -4293,6 +4370,7 @@ void player_boot_preselect(bool autoplay, play_source_t autoplay_src, int autopl
         s_idx = idx;
         ESP_LOGI(TAG, "boot station %d %s", idx, stations_name(idx));
     }
+    svc_src_fix();
 }
 
 void player_boot_resume(bool autoplay, play_source_t autoplay_src, int autoplay_station,
@@ -5445,7 +5523,7 @@ static void net_fallback_lost(void)
     if (!url || !url[0] || strncmp(url, "sd:", 3) == 0) {
         return;
     }
-    int n = sd_file_count();
+    int n = nr_svc_on(SRC_SD) ? sd_file_count() : 0;
     if (n <= 0) {
         ESP_LOGI(TAG, "net fallback: no SD/USB music, radio waits for the internet");
         return;  /* stream_wait_net() keeps waiting and resumes by itself */
@@ -5479,7 +5557,7 @@ static void net_fallback_back(void)
         const char *u = stations_url(i);
         if (u && strcmp(u, s_fb_url) == 0) {
             ESP_LOGI(TAG, "net fallback: internet back, station %d again", i);
-            player_play_index(i);
+            play_index(i, true); /* it played before: the alarm may have started it */
             return;
         }
     }

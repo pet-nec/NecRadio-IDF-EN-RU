@@ -24,6 +24,9 @@ uint32_t player_gen(void);
 /* SD / DLNA pipeline held by player_pause() */
 bool player_is_paused(void);
 void player_play_index(int idx);
+void player_play_alarm(int idx); /* a station for the alarm: also when the radio service is off */
+/* nr_svc.h: the user switched a source on / off; one that is off stops playing */
+void player_service_changed(play_source_t svc);
 void player_play_sd(int idx);
 void player_stop(void);
 /* Stop SD/USB playback and wait until its file is closed. */

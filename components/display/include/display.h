@@ -222,6 +222,7 @@ typedef struct {
     int service;           /* 0 Yandex, 1 Audius, 2 Jamendo (same screen, own header and sign) */
     const char *wave_label; /* Audius / Jamendo: genre / list on the big button */
     int focus;             /* YA_BTN_* under the encoder cursor, 0 = none */
+    int list_btn;          /* LIST button next to the wave button */
 } display_ya_info_t;
 
 /* buttons of that screen, also the result of display_ya_hit() */
@@ -234,6 +235,7 @@ enum {
     YA_BTN_VOL_DOWN,
     YA_BTN_VOL_UP,
     YA_BTN_VOL_BAR,
+    YA_BTN_LIST,
     /* not from display_ya_hit(): common to all tabs */
     YA_BTN_PWR,
     YA_BTN_HOME,
@@ -241,8 +243,24 @@ enum {
 };
 
 void display_draw_ya(const display_ya_info_t *info);
-/* 0 none, else YA_BTN_WAVE .. YA_BTN_VOL_BAR */
+/* 0 none, else YA_BTN_WAVE .. YA_BTN_LIST */
 int display_ya_hit(int x, int y);
+
+/* track list of the Yandex tab, YA_LIST_ROWS on a page */
+#define YA_LIST_ROWS 5
+typedef struct {
+    int pwr_on;
+    int count;
+    int current; /* the track that plays, -1 = none */
+    int cursor;  /* also picks the page */
+    void (*row)(int idx, char *out, size_t n);
+} display_ya_list_t;
+
+enum { YA_LIST_ROW1 = 1, YA_LIST_PGUP = YA_LIST_ROW1 + YA_LIST_ROWS, YA_LIST_BACK, YA_LIST_PGDN };
+
+void display_draw_ya_list(const display_ya_list_t *info);
+/* 0 none, YA_LIST_ROW1 + row on the page, or a button */
+int display_ya_list_hit(int x, int y);
 
 typedef struct {
     int pwr_on;

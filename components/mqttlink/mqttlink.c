@@ -7,6 +7,7 @@
 #include "settings.h"
 #include "stations.h"
 #include "nr_lang.h"
+#include "nr_svc.h"
 #include "yamusic.h"
 #include "audius.h"
 #include "jamendo.h"
@@ -176,7 +177,7 @@ static void handle_cmd(const char *payload)
         } else if (strcmp(payload, "next") == 0) {
             ya_next();
         } else if (strcmp(payload, "prev") == 0) {
-            ya_restart();
+            ya_prev();
         } else if (strcmp(payload, "doorbell") == 0 || strcmp(payload, "dingdong") == 0 ||
                    strcmp(payload, "door") == 0) {
             player_play_doorbell();
@@ -249,12 +250,16 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
 void mqtt_link_apply(void)
 {
     settings_t *s = settings_get();
-    if (!s->mqtt_broker[0]) {
+    const bool off = !nr_svc_on(NR_SVC_MQTT);
+    if (off || !s->mqtt_broker[0]) {
         if (s_cli) {
+            publish("necradio/availability", "offline", 1); /* a clean stop sends no last will */
             esp_mqtt_client_stop(s_cli);
             s_connected = false;
+            s_discovery = false;
         }
-        strlcpy(s_err, TR("не задан брокер", "empty broker"), sizeof(s_err));
+        strlcpy(s_err, off ? TR("отключён в настройках", "switched off in the settings")
+                           : TR("не задан брокер", "empty broker"), sizeof(s_err));
         return;
     }
     char uri[128];

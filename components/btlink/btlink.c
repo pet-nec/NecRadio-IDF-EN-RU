@@ -1,3 +1,4 @@
+#include "nr_svc.h"
 #include "btlink.h"
 
 #include "app_cores.h"
@@ -295,6 +296,9 @@ void bt_link_exclusive_leaving(void)
 
 void bt_link_start(void)
 {
+    if (!nr_svc_on(SRC_BT)) {
+        return;
+    }
     if (!KIT_BT) {
         return;  // no companion: do not release I2S for nothing
     }

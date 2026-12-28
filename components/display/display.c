@@ -2597,6 +2597,8 @@ static bool ya_has_vol(void)
     return !s_ap_layout;
 }
 
+static int s_ya_list_btn; /* the tab drawn last has the LIST button */
+
 static void ya_wave_rect(int *x, int *y, int *w, int *h)
 {
     if (s_ap_layout) {
@@ -2611,8 +2613,21 @@ static void ya_wave_rect(int *x, int *y, int *w, int *h)
     *w = TAB_BTN_X - BTN_GAP - *x;
     *y = NAV_BTN_Y;
     *h = NAV_BTN_H;
+    if (s_ya_list_btn) {
+        *w = (*w - BTN_GAP) / 2;
+    }
 }
 
+/* right half of the wave button's place */
+static bool ya_list_rect(int *x, int *y, int *w, int *h)
+{
+    if (!s_ya_list_btn || s_ap_layout) {
+        return false;
+    }
+    ya_wave_rect(x, y, w, h);
+    *x += *w + BTN_GAP;
+    return true;
+}
 
 static void ya_row_geom(int *start, int *btn_w, int *gap)
 {
@@ -2627,6 +2642,8 @@ static void ya_focus_frame(int focus)
     int x, y, w, h;
     if (focus == YA_BTN_WAVE) {
         ya_wave_rect(&x, &y, &w, &h);
+    } else if (focus == YA_BTN_LIST && ya_list_rect(&x, &y, &w, &h)) {
+        /* the frame below */
     } else if (focus >= YA_BTN_PREV && focus <= YA_BTN_NEXT) {
         int start, gap;
         ya_row_geom(&start, &w, &gap);
@@ -2673,6 +2690,12 @@ static void ya_text(int x, int y, int max, uint16_t col, const char *s)
     display_draw_utf8(x, y, col, buf);
 }
 
+/* label, or a shorter one when it does not fit the button (glyphs are 8 px, 2 px margin) */
+static const char *lab_fit(const char *lab, const char *alt, int w)
+{
+    return display_utf8_width(lab) <= w - 4 ? lab : alt;
+}
+
 void display_draw_ya(const display_ya_info_t *info)
 {
     if (!info) {
@@ -2681,6 +2704,7 @@ void display_draw_ya(const display_ya_info_t *info)
     if (s_mu) {
         xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
     }
+    s_ya_list_btn = info->list_btn;
     display_fill_bg();
     const char *hdr = info->service == 2 ? "Jamendo" : info->service ? "Audius" : TR("Яндекс", "Yandex");
     display_draw_utf8_ex(10, 30, COL_TEXT, hdr, 2);
@@ -2735,8 +2759,12 @@ void display_draw_ya(const display_ya_info_t *info)
 
     int wx, wy, ww, wh;
     ya_wave_rect(&wx, &wy, &ww, &wh);
-    display_draw_button(wx, wy, ww, wh, info->service ? wave : TR("МОЯ ВОЛНА", "MY WAVE"),
+    display_draw_button(wx, wy, ww, wh,
+                        info->service ? wave : lab_fit(TR("МОЯ ВОЛНА", "MY WAVE"), TR("ВОЛНА", "WAVE"), ww),
                         info->focus == YA_BTN_WAVE, 1);
+    if (ya_list_rect(&wx, &wy, &ww, &wh)) {
+        display_draw_button(wx, wy, ww, wh, TR("СПИСОК", "LIST"), info->focus == YA_BTN_LIST, 1);
+    }
 
     if (ya_has_vol()) {
         display_draw_button(VOL_MINUS_X, YA_VOL_Y, VOL_BTN_W, VOL_BTN_H, "-", 0, 2);
@@ -2777,6 +2805,9 @@ int display_ya_hit(int x, int y)
     if (x >= wx && x < wx + ww && y >= wy - UY(6) && y < wy + wh + UY(6)) {
         return YA_BTN_WAVE;
     }
+    if (ya_list_rect(&wx, &wy, &ww, &wh) && x >= wx && x < wx + ww && y >= wy - UY(6) && y < wy + wh + UY(6)) {
+        return YA_BTN_LIST;
+    }
     if (ya_has_vol() && y >= YA_VOL_Y - UY(4) && y <= YA_VOL_Y + VOL_BTN_H + UY(4)) {
         if (x >= VOL_MINUS_X && x < VOL_MINUS_X + VOL_BTN_W) {
             return YA_BTN_VOL_DOWN;
@@ -2801,10 +2832,85 @@ int display_ya_hit(int x, int y)
     return 0;
 }
 
-/* label, or a shorter one when it does not fit the button (glyphs are 8 px, 2 px margin) */
-static const char *lab_fit(const char *lab, const char *alt, int w)
+/* the list rows end above the button row (YA_ROW_Y) on every panel */
+#define YA_LIST_Y  UY(50)
+#define YA_LIST_H  UY(36)
+
+static void ya_list_btn_geom(int i, int *x, int *w)
 {
-    return display_utf8_width(lab) <= w - 4 ? lab : alt;
+    const int gap = UX(8);
+    *w = (s_w - UX(20) - gap * 2) / 3;
+    *x = UX(10) + i * (*w + gap);
+}
+
+void display_draw_ya_list(const display_ya_list_t *info)
+{
+    if (!info) {
+        return;
+    }
+    if (s_mu) {
+        xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
+    }
+    display_fill_bg();
+    const char *hdr = TR("Яндекс", "Yandex");
+    display_draw_utf8_ex(10, 30, COL_TEXT, hdr, 2);
+    display_draw_button(SRC_PWR_X, SRC_PWR_Y, SRC_PWR_W, SRC_PWR_H, info->pwr_on ? TR("ВКЛ", "ON") : TR("ВЫКЛ", "OFF"),
+                        info->pwr_on, 1);
+    const int n = info->count;
+    const int cursor = info->cursor < 0 ? 0 : info->cursor;
+    const int off = cursor / YA_LIST_ROWS * YA_LIST_ROWS;
+    if (n <= 0) {
+        ya_text(UX(20), UY(130), s_w - UX(40), COL_MUTED, TR("Список пуст", "The list is empty"));
+        ya_text(UX(20), UY(160), s_w - UX(40), COL_MUTED, TR("Включите «Мою волну»", "Start My Wave"));
+    } else {
+        char num[24];
+        snprintf(num, sizeof(num), "%d / %d", cursor + 1, n);
+        display_draw_utf8(10 + display_utf8_width_ex(hdr, 2) + UX(14), 28, COL_MUTED, num);
+    }
+    for (int r = 0; r < YA_LIST_ROWS && off + r < n; r++) {
+        const int i = off + r;
+        const int y = YA_LIST_Y + r * YA_LIST_H;
+        const bool cur = i == info->current;
+        char name[200];
+        info->row(i, name, sizeof(name));
+        if (cur) {
+            display_fill_rect(0, y, s_w, YA_LIST_H - 2, COL_ACCENT);
+        }
+        if (i == cursor) {
+            display_draw_round_rect(1, y, s_w - 2, YA_LIST_H - 2, 4, COL_TEXT);
+        }
+        ya_text(10, y + (YA_LIST_H - 2) / 2 + 5, s_w - 20, cur ? 0x0000 : COL_TEXT, name);
+    }
+    const char *lab[3] = {off > 0 ? "<<" : "", TR("ПЛЕЕР", "PLAYER"), off + YA_LIST_ROWS < n ? ">>" : ""};
+    for (int i = 0; i < 3; i++) {
+        int x, w;
+        ya_list_btn_geom(i, &x, &w);
+        if (lab[i][0]) {
+            display_draw_button(x, YA_ROW_Y, w, UY(28), lab[i], 0, 1);
+        }
+    }
+    draw_nav_buttons(0);
+    display_flush();
+    if (s_mu) {
+        xSemaphoreGiveRecursive(s_mu);
+    }
+}
+
+int display_ya_list_hit(int x, int y)
+{
+    if (y >= YA_LIST_Y && y < YA_LIST_Y + YA_LIST_ROWS * YA_LIST_H) {
+        return YA_LIST_ROW1 + (y - YA_LIST_Y) / YA_LIST_H;
+    }
+    if (y >= YA_LIST_Y + YA_LIST_ROWS * YA_LIST_H && y <= YA_ROW_Y + UY(28) + UY(4)) {
+        for (int i = 0; i < 3; i++) {
+            int bx, w;
+            ya_list_btn_geom(i, &bx, &w);
+            if (x >= bx && x < bx + w) {
+                return YA_LIST_PGUP + i;
+            }
+        }
+    }
+    return 0;
 }
 
 void display_draw_fm(const display_fm_info_t *info)

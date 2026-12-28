@@ -34,6 +34,7 @@
 #include "wifi_sta.h"
 #include "weather.h"
 #include "mqttlink.h"
+#include "nr_svc.h"
 #include "yamusic.h"
 #include "audius.h"
 #include "jamendo.h"
@@ -636,18 +637,67 @@ static esp_err_t handle_status(httpd_req_t *req)
     return e;
 }
 
+/* names of the services in the web API, by nr_svc.h number */
+static const char *const k_svc_name[NR_SVC_N] = {
+    "stream", "sd", "fm", "bt", "dlna", "yandex", "audius", "jamendo", "mqtt"
+};
+
+/* number of a service, -1 = no such name */
+static int svc_by_name(const char *name)
+{
+    for (int i = 0; i < NR_SVC_N; i++) {
+        if (strcmp(name, k_svc_name[i]) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 /* /api/features: modules chosen in the flasher (g_kit, so a universal update image reports
- * the kit stored in NVS). The page hides tabs and settings of modules that are false. */
+ * the kit stored in NVS) and "svc": the services switched on in the settings. The page
+ * hides tabs and settings of everything that is false. */
 static esp_err_t handle_features(httpd_req_t *req)
 {
-    char j[160];
-    snprintf(j, sizeof(j),
-             "{\"fm\":%s,\"bt\":%s,\"sd\":%s,\"usb\":%s,\"ir\":%s,\"touch\":%s,\"enc\":%s}",
+    char j[400];
+    int k = snprintf(j, sizeof(j),
+             "{\"fm\":%s,\"bt\":%s,\"sd\":%s,\"usb\":%s,\"ir\":%s,\"touch\":%s,\"enc\":%s,\"svc\":{",
              KIT_FM ? "true" : "false", KIT_BT ? "true" : "false",
              KIT_SD_USB ? "true" : "false", USB_HOST_ENABLED ? "true" : "false",
              KIT_IR ? "true" : "false", KIT_TOUCH ? "true" : "false",
              KIT_ENCODER ? "true" : "false");
+    for (int i = 0; i < NR_SVC_N; i++) {
+        k += snprintf(j + k, sizeof(j) - k, "%s\"%s\":%s", i ? "," : "", k_svc_name[i],
+                      nr_svc_on(i) ? "true" : "false");
+    }
+    snprintf(j + k, sizeof(j) - k, "}}");
     return send_text(req, "application/json", j);
+}
+
+/* /api/svc?s=<service>&on=0|1: switch a service off / on, works at once; answers like
+ * /api/features */
+static esp_err_t handle_svc(httpd_req_t *req)
+{
+    char name[16] = {0};
+    query_get(req, "s", name, sizeof(name));
+    const int svc = svc_by_name(name);
+    const int on = query_int(req, "on", -1);
+    if (svc >= 0 && (on == 0 || on == 1) && nr_svc_on(svc) != (on == 1)) {
+        if (on) {
+            g_nr_svc_off &= ~(1u << svc);
+        } else {
+            g_nr_svc_off |= 1u << svc;
+        }
+        ESP_LOGI(TAG, "service %s %s", name, on ? "on" : "off");
+        settings_save();
+        if (svc == NR_SVC_MQTT) {
+            mqtt_link_apply();
+        } else {
+            player_service_changed((play_source_t)svc);
+        }
+        ui_web_activity();
+        ui_redraw();
+    }
+    return handle_features(req);
 }
 
 /* /api/heap: who uses internal RAM. Task stacks in internal RAM ("int":1) are the usual
@@ -719,6 +769,9 @@ static esp_err_t handle_srcpower(httpd_req_t *req)
     int on = query_int(req, "on", 1);
     char src[16] = {0};
     query_get(req, "src", src, sizeof(src));
+    if (on && !nr_svc_on(svc_by_name(src))) {
+        return send_ok(req); /* switched off in the settings */
+    }
     if (!src[0] || strcmp(src, "any") == 0) {
         if (on) {
             if (!player_is_playing()) {
@@ -773,8 +826,8 @@ static esp_err_t handle_srcpower(httpd_req_t *req)
     return send_ok(req);
 }
 
-/* Yandex Music tab: /api/ya[?c=wave|pp|stop|next|restart|like|login|cancel|logout]
- * [&token=...]; answers the state as JSON */
+/* Yandex Music tab: /api/ya[?c=wave|pp|stop|next|prev|restart|like|login|cancel|logout]
+ * [&i=<list index>][&token=...]; answers the state as JSON */
 static esp_err_t handle_ya(httpd_req_t *req)
 {
     char c[16];
@@ -788,6 +841,8 @@ static esp_err_t handle_ya(httpd_req_t *req)
             ya_stop();
         } else if (!strcmp(c, "next")) {
             ya_next();
+        } else if (!strcmp(c, "prev")) {
+            ya_prev();
         } else if (!strcmp(c, "restart")) {
             ya_restart();
         } else if (!strcmp(c, "like")) {
@@ -802,6 +857,11 @@ static esp_err_t handle_ya(httpd_req_t *req)
         ui_web_activity();
         ui_redraw();
     }
+    if (query_get(req, "i", c, sizeof(c))) {
+        ya_play_at(atoi(c));
+        ui_web_activity();
+        ui_redraw();
+    }
     char *tok = malloc(160);
     if (tok && query_get(req, "token", tok, 160)) {
         bad_token = !ya_set_token(tok);
@@ -810,14 +870,15 @@ static esp_err_t handle_ya(httpd_req_t *req)
         memset(tok, 0, 160);
         free(tok);
     }
-    char *j = heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const size_t cap = 16384; /* the track list */
+    char *j = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!j) {
         return httpd_resp_send_500(req);
     }
-    ya_status_json(j, 2000);
+    ya_status_json(j, cap - 20);
     if (bad_token) {
         size_t n = strlen(j);
-        if (n > 1 && n < 1990) {
+        if (n > 2 && n < cap - 20) {
             strcpy(j + n - 1, ",\"badToken\":true}");
         }
     }
@@ -3297,6 +3358,7 @@ static const httpd_uri_t k_uris[] = {
     {.uri = "/wake", .method = HTTP_GET, .handler = handle_wake},
     {.uri = "/api/heap", .method = HTTP_GET, .handler = handle_heap},
     {.uri = "/api/features", .method = HTTP_GET, .handler = handle_features},
+    {.uri = "/api/svc", .method = HTTP_GET, .handler = handle_svc},
     {.uri = "/play", .method = HTTP_GET, .handler = handle_play},
     {.uri = "/stop", .method = HTTP_GET, .handler = handle_stop},
     {.uri = "/srcpower", .method = HTTP_GET, .handler = handle_srcpower},

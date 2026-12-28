@@ -1,3 +1,4 @@
+#include "nr_svc.h"
 #include "fm.h"
 
 #include "app_cores.h"
@@ -406,7 +407,7 @@ void fm_set_volume(int percent)
 
 static void do_start(void)
 {
-    if (!s_present) {
+    if (!s_present || !nr_svc_on(SRC_FM)) {
         return;
     }
     player_exclusive_source(SRC_FM);
