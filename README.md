@@ -87,3 +87,10 @@ Network updates never change the partition table. A radio whose last USB flash w
 - `bootloader.bin`, `partition-table.bin`, `spiffs.bin`, `storage.bin` — pieces of a full write. `storage.bin` holds the built-in hourly chimes (`chime/ru/`, MP3 96 kbit/s mono, made by `tools/make_chime.ps1`) for the `storage` partition; a `mayak-HH-00.mp3` on the SD card or USB stick still takes priority. The page does not download these from the release (a release file has no CORS header). It loads the copies GitHub Pages got from the same build.
 
 `tools/github_release/publish_release.ps1` can also upload one local `NecRadio-update.bin` and mark that release latest. A version tag is enough for a normal publish.
+
+## Third-party code
+
+- **TJpgDec R0.03** (`components/display/tjpgd/`), Copyright (C) 2021, ChaN: the JPEG decoder for station logos and weather clips. The source is unmodified, from [elm-chan.org](http://elm-chan.org/fsw/tjpgd/00index.html); the terms are in `components/display/tjpgd/LICENSE.txt`. Only `tjpgdcnf.h` is set for this project.
+- Versions up to and including 2.8.9 used a copy of TJpgDec with changes and a configuration file from [jRadio](https://github.com/jmper-ha/jradio), under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). Those files are no longer used, but they remain in the Git history and in the firmware of those releases.
+
+  Required Notice: Copyright (c) 2026 Denis Zheleznov (https://github.com/jmper-ha/jradio)
