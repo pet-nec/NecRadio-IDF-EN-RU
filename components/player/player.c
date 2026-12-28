@@ -97,6 +97,15 @@ void __attribute__((weak)) ya_stream_failed(int code) { (void)code; }
 void __attribute__((weak)) au_power(bool on) { (void)on; }
 void __attribute__((weak)) au_track_eof(void) {}
 void __attribute__((weak)) au_stream_failed(int code) { (void)code; }
+int __attribute__((weak)) au_stream_pick(const char *track_url, bool failed, char *out, size_t n)
+{
+    (void)track_url;
+    (void)failed;
+    (void)out;
+    (void)n;
+    return -1;
+}
+void __attribute__((weak)) au_stream_ok(const char *track_url) { (void)track_url; }
 /* jamendo.c: the same for the Jamendo source */
 void __attribute__((weak)) ja_power(bool on) { (void)on; }
 void __attribute__((weak)) ja_track_eof(void) {}
@@ -3055,8 +3064,33 @@ void player_set_stream_url_cb(void (*cb)(const char *url))
     s_stream_url_cb = cb;
 }
 
+/* Audius: the address in use. Longer than s_url (signed links), only the fetch task uses it */
+#define AU_FEW_BYTES (128 * 1024)
+EXT_RAM_BSS_ATTR static char s_au_url[800];
+
+/* the address in s_au_url did not work: put the next one there.
+ * 1 = open it, 0 = the track has no more, -1 = the network itself is down, try again later */
+static int au_next_url(const char *track)
+{
+    if (!wifi_sta_ready()) {
+        return -1;
+    }
+    int r = au_stream_pick(track, true, s_au_url, sizeof(s_au_url));
+    if (r == 0 && !wifi_internet_probe_ms(1500)) {
+        (void)au_stream_pick(track, false, s_au_url, sizeof(s_au_url)); /* from the first one again */
+        return -1;
+    }
+    return r;
+}
+
 static void icy_run(const char *url, uint32_t gen, int kind)
 {
+    const char *track = url;
+    const bool au = s_src == SRC_AUDIUS && !s_chime &&
+                    au_stream_pick(track, false, s_au_url, sizeof(s_au_url)) > 0;
+    if (au) {
+        url = s_au_url;
+    }
     http_lock_take(portMAX_DELAY);
     int net_fail = 0;
     /* Yandex: a file with a known size. The server drops a connection that sits idle
@@ -3094,7 +3128,7 @@ static void icy_run(const char *url, uint32_t gen, int kind)
         icy_http_t icy = {0};
         esp_http_client_config_t cfg = {
             .url = url,
-            .timeout_ms = 8000,
+            .timeout_ms = au ? 5000 : 8000, /* Audius has other servers to try */
             .buffer_size = 16384,
             .buffer_size_tx = 2048, /* signed Yandex links are long */
             .user_agent = ICY_UA,
@@ -3161,6 +3195,20 @@ static void icy_run(const char *url, uint32_t gen, int kind)
             esp_http_client_close(c);
             esp_http_client_cleanup(c);
             net_fail++;
+            if (au) {
+                if (s_abort || gen != s_gen) {
+                    continue;
+                }
+                int r = au_next_url(track);
+                if (r == 0) {
+                    http_lock_give();
+                    s_playing = 0;
+                    track_src_failed(err == ESP_OK ? code : 0);
+                    return;
+                }
+                vTaskDelay(pdMS_TO_TICKS(r > 0 ? 50 : 600));
+                continue;
+            }
             /* Yandex links are signed and expire: a 4xx will not heal by retrying
              * the same URL, the yamusic module fetches a new link instead */
             if (TRACK_SRC(s_src) && err == ESP_OK && code >= 400 && code < 500 && net_fail >= 2) {
@@ -3178,9 +3226,12 @@ static void icy_run(const char *url, uint32_t gen, int kind)
         s_net_state = "streaming";
         if (ya_resume && code != 206) {
             /* server ignored Range: replaying from byte 0 would repeat the track */
-            ESP_LOGW(TAG, "resume refused (HTTP %d), track ends here", code);
+            ESP_LOGW(TAG, "resume refused (HTTP %d)%s", code, au ? "" : ", track ends here");
             esp_http_client_close(c);
             esp_http_client_cleanup(c);
+            if (au && !s_abort && gen == s_gen && au_next_url(track) > 0) {
+                continue;
+            }
             ya_len = 0;
             q_push_eos(gen, ya_kind >= 0 ? ya_kind : KIND_MP3);
             http_lock_give();
@@ -3247,6 +3298,8 @@ static void icy_run(const char *url, uint32_t gen, int kind)
         uint32_t slow_bytes = 0;
         static TickType_t s_slow_last_reconnect;
         bool too_slow = false;
+        const int64_t conn_from = ya_got;
+        bool held = false; /* the full play queue made this connection wait */
         while (!s_abort && gen == s_gen && !too_slow) {
             hls_buf_t *seg = calloc(1, sizeof(*seg));
             if (!seg) {
@@ -3400,6 +3453,7 @@ static void icy_run(const char *url, uint32_t gen, int kind)
             ya_kind = use_kind;
             if ((xTaskGetTickCount() - push0) > pdMS_TO_TICKS(1000)) {
                 /* the queue was full (pause / slow decoder): that wait is not a stall */
+                held = true;
                 last_data = xTaskGetTickCount();
                 slow_t0 = last_data;
                 slow_bytes = 0;
@@ -3416,6 +3470,17 @@ static void icy_run(const char *url, uint32_t gen, int kind)
         esp_http_client_cleanup(c);
         if (ya_cut && !s_abort && gen == s_gen) {
             ESP_LOGW(TAG, "track cut at %lld of %lld, resume", (long long)ya_got, (long long)ya_len);
+            if (au && !held && ya_got - conn_from < AU_FEW_BYTES) {
+                /* a filtered connection opens and then stops after a few KB: another server */
+                if (au_next_url(track) == 0) {
+                    http_lock_give();
+                    s_playing = 0;
+                    track_src_failed(0);
+                    return;
+                }
+            } else if (au) {
+                au_stream_ok(track);
+            }
             vTaskDelay(pdMS_TO_TICKS(300));
             continue;
         }

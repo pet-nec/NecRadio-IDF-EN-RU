@@ -2,7 +2,8 @@
 
 /* Audius (audius.co): free music streaming without an account. Trending tracks by
  * genre, search, local favourites (NVS). MP3 320 kbps through the public API
- * (api.audius.co/v1/tracks/<id>/stream, redirects to the content node).
+ * (<API host>/v1/tracks/<id>/stream, redirects to the content node). The API host is
+ * found by itself or set by the user (a mirror / proxy where Audius is blocked).
  * Playback is the SRC_AUDIUS source of the player; the screen and the web tab copy
  * the Yandex Music player. */
 
@@ -35,6 +36,14 @@ const char *au_mode_label(void); /* "Lo-Fi", "Избранное", "Поиск" 
 /* player.c: the track was played to its end / the link was refused */
 void au_track_eof(void);
 void au_stream_failed(int code);
+/* player.c: address to open for the track player_play_audius() got as track_url.
+ * failed = false: the first one; true: the last one did not work, give the next.
+ * 1 = out is filled, 0 = all were tried, -1 = not the current track */
+int au_stream_pick(const char *track_url, bool failed, char *out, size_t n);
+void au_stream_ok(const char *track_url); /* the address works: all others may be tried again */
+
+/* own API address (mirror / reverse proxy), "" = automatic; false = not an address */
+bool au_set_host(const char *url);
 
 /* screen / web */
 bool au_playing(void);

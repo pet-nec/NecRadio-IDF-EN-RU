@@ -827,16 +827,20 @@ static esp_err_t handle_ya(httpd_req_t *req)
 }
 
 /* Audius tab: /api/au[?c=wave|fav|pp|stop|next|prev|restart|like][&g=<genre>][&q=<search>]
- * [&i=<queue index>]; answers the state as JSON */
+ * [&i=<queue index>][&host=<own API address, empty = automatic>]; answers the state as JSON */
 static esp_err_t handle_au(httpd_req_t *req)
 {
     char c[16];
-    char *q = malloc(100);
+    char *q = malloc(200);
     bool acted = false;
-    if (query_get(req, "g", c, sizeof(c))) {
+    bool bad_host = false;
+    if (q && query_get(req, "host", q, 200)) {
+        bad_host = !au_set_host(q);
+        acted = true;
+    } else if (query_get(req, "g", c, sizeof(c))) {
         au_set_genre(atoi(c));
         acted = true;
-    } else if (q && query_get(req, "q", q, 100)) {
+    } else if (q && query_get(req, "q", q, 200)) {
         au_search(q);
         acted = true;
     } else if (query_get(req, "i", c, sizeof(c))) {
@@ -875,6 +879,12 @@ static esp_err_t handle_au(httpd_req_t *req)
         return httpd_resp_send_500(req);
     }
     au_status_json(j, cap);
+    if (bad_host) {
+        size_t n = strlen(j);
+        if (n > 1 && n < cap - 20) {
+            strcpy(j + n - 1, ",\"badHost\":true}");
+        }
+    }
     esp_err_t e = send_text(req, "application/json", j);
     free(j);
     return e;
