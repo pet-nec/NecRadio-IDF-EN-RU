@@ -329,6 +329,27 @@ void display_draw_menu(const char *const *labels, int count, int selected);
 /* lit >= 0: that cell is drawn tinted ("switch on"); a label may hold one '\n' (2 lines) */
 /* lit: bit mask of the cells shown "on" (green) */
 void display_draw_menu_ex(const char *const *labels, int count, int selected, int lit);
+/* Tabs screen icons (components/display/tab_icons.h, made by tools/tab_icons) */
+typedef enum {
+    DISP_ICON_NONE = -1,
+    DISP_ICON_PLAYER = 0,
+    DISP_ICON_RADIO,
+    DISP_ICON_SD,
+    DISP_ICON_DLNA,
+    DISP_ICON_FM,
+    DISP_ICON_BT,
+    DISP_ICON_YANDEX,
+    DISP_ICON_AUDIUS,
+    DISP_ICON_JAMENDO,
+    DISP_ICON_CLOCK,
+    DISP_ICON_WEATHER,
+    DISP_ICON_SEARCH,
+    DISP_ICON_N
+} display_icon_t;
+/* icons[i] >= 0: cell i shows that icon with its label under it; when the cell is too low
+ * for both, the icon alone and the selected label goes to the header. icons may be NULL. */
+void display_draw_menu_icons(const char *const *labels, const signed char *icons, int count, int selected,
+                             int lit);
 void display_menu_cell(int index, int count, int *x, int *y, int *w, int *h);
 void display_draw_saver_clock(const char *time, const char *weekday, const char *date);
 void display_refresh_time(const char *time, const char *date, const char *weekday,

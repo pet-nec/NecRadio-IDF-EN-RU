@@ -7,7 +7,7 @@
     "SdBus":  true,
     "Touch":  true,
     "Invert":  false,
-    "Btns":  3,
+    "Btns":  0,
     "Acts":  [
                  "UI_RC_PREV",
                  "UI_RC_PLAYPAUSE",

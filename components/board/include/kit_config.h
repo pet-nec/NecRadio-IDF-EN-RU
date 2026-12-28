@@ -30,7 +30,7 @@
 #define KIT_TOUCH180 0
 
 /* extra buttons to GND (0..3) and NEC IR remote, see components/hwextra */
-#define HW_BTN_COUNT 3
+#define HW_BTN_COUNT 0
 #define HW_BTN1_ACT UI_RC_PREV
 #define HW_BTN2_ACT UI_RC_PLAYPAUSE
 #define HW_BTN3_ACT UI_RC_NEXT

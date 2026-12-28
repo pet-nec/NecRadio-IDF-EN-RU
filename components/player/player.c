@@ -316,6 +316,7 @@ static volatile int s_hello;  /* boot greeting playing: no AGC, no fade-in */
 static volatile int s_chime_done;
 static volatile uint32_t s_chime_gen;
 static int s_chime_saved_vol = -1;
+static int s_chime_vol_cfg; /* 0 = auto (radio volume + 18), 5..100 = fixed */
 static volatile int s_vol_dirty;
 static int s_chime_resume_on;
 static play_source_t s_chime_resume;
@@ -1717,6 +1718,8 @@ static uint32_t s_fade_pos;           /* frames since the fade-in started */
 static uint32_t s_fade_len;           /* 0 = no fade running */
 static float s_post_l = 1.0f;         /* post gain at the end of the last block */
 static float s_post_r = 1.0f;
+static float s_pre_last = -1.0f;      /* pre gain of the last block, <0 = none yet */
+#define PRE_RAMP_MS 4u                /* pre gain change is spread over this (see pcm_write_locked) */
 #define SOFT_START_S 1.5f
 
 void player_set_balance(int bal)
@@ -1842,29 +1845,55 @@ static void pcm_write_locked(int16_t *pcm, int samples, uint8_t ch)
             }
         }
     }
+    /* The pre gain moves block by block (AGC, its instant cut on a loud peak, volume knob).
+     * A step at the block edge is a click as loud as the music: at 50 %+ it was heard as
+     * crackle on dense masters. The first PRE_RAMP_MS go from the last block's gain. */
+    float pre0 = s_pre_last < 0.0f ? pre : s_pre_last;
+    s_pre_last = pre;
+    int ramp = (int)(rate / (1000u / PRE_RAMP_MS));
+    if (ramp > samples) {
+        ramp = samples;
+    }
+    if (pre0 == pre) {
+        ramp = 0;
+    }
     if (s_tone_on) {
+        float dg = ramp ? (pre - pre0) / (float)ramp : 0.0f;
         for (int i = 0; i < samples; i++) {
-            tone_frame(work + (i * work_ch), pre);
+            tone_frame(work + (i * work_ch), i < ramp ? pre0 + dg * (float)i : pre);
         }
         pre = 1.0f;  /* volume and headroom are in already */
+        ramp = 0;
     }
     if (loud) {
         /* we hold the output lock */
-        loudness_process(work, samples, rate, vol_pct, pre);
+        loudness_process(work, samples, rate, vol_pct, ramp ? pre0 : pre, pre, ramp);
         pre = 1.0f;
+        ramp = 0;
+    }
+    if (ramp) {
+        float dg = (pre - pre0) / (float)ramp;
+        for (int i = 0; i < ramp; i++) {
+            float g = pre0 + dg * (float)i;
+            for (int c = 0; c < 2; c++) {
+                float x = (float)work[2 * i + c] * g;
+                work[2 * i + c] = (int16_t)(x > 32767.0f ? 32767 : (x < -32768.0f ? -32768 : lrintf(x)));
+            }
+        }
     }
     if (pre != 1.0f) {
-        int n = samples * 2;
+        int n = (samples - ramp) * 2;
+        int16_t *w = work + 2 * ramp;
         if (pre < 1.0f) {
             int q = (int)lrintf(pre * 32768.0f);
             for (int i = 0; i < n; i++) {
-                work[i] = (int16_t)(((int32_t)work[i] * q) >> 15);
+                w[i] = (int16_t)(((int32_t)w[i] * q) >> 15);
             }
         } else {
             /* AGC boost (peak-limited in autovol_process, the clamp only guards rounding) */
             for (int i = 0; i < n; i++) {
-                float x = (float)work[i] * pre;
-                work[i] = (int16_t)(x > 32767.0f ? 32767 : (x < -32768.0f ? -32768 : lrintf(x)));
+                float x = (float)w[i] * pre;
+                w[i] = (int16_t)(x > 32767.0f ? 32767 : (x < -32768.0f ? -32768 : lrintf(x)));
             }
         }
     }
@@ -4682,7 +4711,10 @@ static void runtime_load(void)
     (void)nvs_get_u8(nvs, "soft", &soft);
     int32_t sd_mode = 0;
     (void)nvs_get_i32(nvs, "sdMode", &sd_mode);
+    int32_t ch_vol = 0;
+    (void)nvs_get_i32(nvs, "chVol", &ch_vol);
     nvs_close(nvs);
+    player_set_chime_vol((int)ch_vol);
     player_set_tone((int)bass, (int)mid, (int)treble);
     player_set_loudness(loud != 0);
     player_set_agc(agc != 0);
@@ -4919,7 +4951,7 @@ bool player_play_chime(const char *path)
     s_gen++;
     s_chime_gen = s_gen;
     s_playing = 1;
-    int chime_vol = s_chime_saved_vol + 18;
+    int chime_vol = s_chime_vol_cfg > 0 ? s_chime_vol_cfg : s_chime_saved_vol + 18;
     if (chime_vol > 100) {
         chime_vol = 100;
     }
@@ -4948,6 +4980,23 @@ bool player_play_hour_chime(int hour)
     char vfs[192];
     sd_vfs_from_card(card, vfs, sizeof(vfs));
     return player_play_chime(vfs);
+}
+
+void player_set_chime_vol(int pct)
+{
+    if (pct <= 0) {
+        pct = 0;
+    } else if (pct < 5) {
+        pct = 5;
+    } else if (pct > 100) {
+        pct = 100;
+    }
+    s_chime_vol_cfg = pct;
+}
+
+int player_chime_vol(void)
+{
+    return s_chime_vol_cfg;
 }
 
 bool player_http_lock_timeout(int ms)

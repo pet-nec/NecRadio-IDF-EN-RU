@@ -17,6 +17,10 @@
 #include "freertos/task.h"
 #include "nr_lang.h"
 
+/* Tabs screen icons: 24 px on the 480 px panel, 20 px on the small ones (panel known at run time) */
+#include "tab_icons.h"
+#define TAB_ICON_N ((s_w >= 400) ? 24 : 20)
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -460,7 +464,8 @@ static void bl_apply(int percent)
         percent = 100;
     }
     s_bl_now = percent;
-    uint32_t duty = (uint32_t)percent * 255 / 100;
+    /* 100% = 256 of 8 bits: steady on, no PWM pulses at all (255 still pulsed) */
+    uint32_t duty = percent >= 100 ? 256 : (uint32_t)percent * 255 / 100;
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
@@ -3644,6 +3649,49 @@ void display_draw_menu(const char *const *labels, int count, int selected)
 
 void display_draw_menu_ex(const char *const *labels, int count, int selected, int lit)
 {
+    display_draw_menu_icons(labels, NULL, count, selected, lit);
+}
+
+/* icon (TAB_ICON_N square) at (x, y), alpha-blended over the frame buffer */
+static void tab_icon_draw(int icon, int x, int y)
+{
+    if (!s_fb || icon < 0 || icon >= DISP_ICON_N) {
+        return;
+    }
+    const int n = TAB_ICON_N;
+    const uint16_t *cp = (n == 24) ? k_tab_icon_c_24[icon] : k_tab_icon_c_20[icon];
+    const uint8_t *ap = (n == 24) ? k_tab_icon_a_24[icon] : k_tab_icon_a_20[icon];
+    for (int j = 0; j < n; j++) {
+        int py = y + j;
+        if (py < 0 || py >= s_h) {
+            continue;
+        }
+        for (int i = 0; i < n; i++) {
+            int px = x + i;
+            int k = j * n + i;
+            int a = ap[k];
+            if (px < 0 || px >= s_w || a == 0) {
+                continue;
+            }
+            uint16_t *d = s_fb + (size_t)py * (size_t)s_w + (size_t)px;
+            uint16_t c = cp[k];
+            if (a == 255) {
+                *d = c;
+                continue;
+            }
+            int fr = (c >> 11) & 31, fg = (c >> 5) & 63, fb = c & 31;
+            int br = (*d >> 11) & 31, bg = (*d >> 5) & 63, bb = *d & 31;
+            br += (fr - br) * a / 255;
+            bg += (fg - bg) * a / 255;
+            bb += (fb - bb) * a / 255;
+            *d = (uint16_t)((br << 11) | (bg << 5) | bb);
+        }
+    }
+}
+
+void display_draw_menu_icons(const char *const *labels, const signed char *icons, int count, int selected,
+                             int lit)
+{
     if (!labels) {
         return;
     }
@@ -3651,9 +3699,17 @@ void display_draw_menu_ex(const char *const *labels, int count, int selected, in
         xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
     }
     display_fill_bg();
-    display_draw_utf8_ex(10, 30, COL_HEADER, TR("Вкладки", "Tabs"), 2);
     int x0, y0, bw, bh, gx, gy, cols;
     menu_layout(count, &x0, &y0, &bw, &bh, &gx, &gy, &cols);
+    /* icon + label under it need TAB_ICON_N + 2 + 16 px; a lower cell shows the icon alone */
+    const int icon_lab = bh >= TAB_ICON_N + 2 + 16 + 2;
+    const char *hdr = TR("Вкладки", "Tabs");
+    char hdr_buf[64];
+    if (icons && !icon_lab && selected >= 0 && selected < count && icons[selected] >= 0 && labels[selected]) {
+        snprintf(hdr_buf, sizeof(hdr_buf), "%s: %s", hdr, labels[selected]);
+        hdr = hdr_buf;
+    }
+    display_draw_utf8_ex(10, 30, COL_HEADER, hdr, 2);
     for (int i = 0; i < count; i++) {
         int c = i % cols;
         int r = i / cols;
@@ -3667,6 +3723,17 @@ void display_draw_menu_ex(const char *const *labels, int count, int selected, in
             glass_round_rect(x + 2, y + 2, bw - 4, bh - 4, 6, 0x07E0, on ? 60 : 80);
         }
         const char *lab = labels[i] ? labels[i] : "";
+        if (icons && icons[i] >= 0) {
+            if (icon_lab) {
+                int top = y + (bh - (TAB_ICON_N + 2 + 16)) / 2;
+                tab_icon_draw(icons[i], x + (bw - TAB_ICON_N) / 2, top);
+                int tw = display_utf8_width_ex(lab, 1);
+                display_draw_utf8_ex(x + (bw - tw) / 2, top + TAB_ICON_N + 2 + 12, COL_HEADER, lab, 1);
+            } else {
+                tab_icon_draw(icons[i], x + (bw - TAB_ICON_N) / 2, y + (bh - TAB_ICON_N) / 2);
+            }
+            continue;
+        }
         const char *nl = strchr(lab, '\n');
         if (nl) {  /* two lines, scale 1, centred */
             char l1[48];

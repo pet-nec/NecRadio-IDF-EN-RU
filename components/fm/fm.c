@@ -3,6 +3,7 @@
 #include "app_cores.h"
 #include "board.h"
 #include "btlink.h"
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -145,7 +146,35 @@ static bool fm_write(uint8_t reg, uint16_t val)
         return false;
     }
     uint8_t b[3] = {reg, (uint8_t)(val >> 8), (uint8_t)val};
-    return i2c_master_transmit(s_rand, b, sizeof(b), 50) == ESP_OK;
+    esp_err_t e = i2c_master_transmit(s_rand, b, sizeof(b), 50);
+    static int s_wlog;
+    if (e != ESP_OK && s_wlog < 12) {
+        s_wlog++;
+        ESP_LOGW(TAG, "write %02XH=0x%04X: %s", reg, val, esp_err_to_name(e));
+    }
+    return e == ESP_OK;
+}
+
+static bool fm_read_ok(uint8_t reg, uint16_t *out);
+
+/* Software power-down (02H = 0: ENABLE=0, outputs high impedance, muted) with a check:
+ * one lost I2C write left the chip running and adding noise to the other sources.
+ * A read-back that fails or shows ENABLE still set is retried; a chip that does not
+ * read 02H back (see chip_check) is taken as off once the write was acknowledged. */
+static void fm_power_down(void)
+{
+    for (int i = 0; i < 3; i++) {
+        if (fm_write(0x02, FM_REG02_OFF)) {
+            uint16_t r2 = 0;
+            if (!fm_read_ok(0x02, &r2) || !(r2 & 0x0001)) {
+                ESP_LOGI(TAG, "chip asleep (02H=0x%04X)", r2);
+                return;
+            }
+            ESP_LOGW(TAG, "02H=0x%04X after power-down, retry", r2);
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    ESP_LOGW(TAG, "power-down not confirmed: I2C wiring / pull-ups?");
 }
 
 static uint16_t fm_read(uint8_t reg)
@@ -409,7 +438,7 @@ static void do_stop(void)
         player_fm_i2s_stop();
     }
     if (s_present) {
-        fm_write(0x02, FM_REG02_OFF);
+        fm_power_down();
     }
     s_on = 0;
     if (player_source() == SRC_FM) {
@@ -986,9 +1015,30 @@ static void handle_cmd(fmq_t m)
     }
 }
 
+/* I2C quiet: every transfer on the RDA5807 bus is heard as a faint tick in its audio, and
+ * the status poll ran 20 times a second. Some seconds after the last command (time enough
+ * for the mono/stereo choice, the chip check and, with RDS on, the station name) the poll
+ * stops and the bus stays idle until the next command. While quiet, RSSI / stereo / RDS
+ * on screen keep their last values and a chip reset is only noticed at the next action. */
+#define FM_QUIET_AFTER_US     (8 * 1000000LL)
+#define FM_QUIET_RDS_MAX_US   (30 * 1000000LL)
+
+static bool poll_wanted(int64_t now, int64_t last_cmd)
+{
+    if (s_scanning || s_bad_chan) {
+        return true;
+    }
+    if (now - last_cmd < FM_QUIET_AFTER_US) {
+        return true;
+    }
+    return s_rds_on && s_rds_got != 0x0F && now - last_cmd < FM_QUIET_RDS_MAX_US;
+}
+
 static void fm_task(void *arg)
 {
     (void)arg;
+    int64_t last_cmd = esp_timer_get_time();
+    bool quiet = false;
     for (;;) {
         fmq_t m;
         while (xQueueReceive(s_q, &m, 0) == pdTRUE) {
@@ -996,11 +1046,17 @@ static void fm_task(void *arg)
             handle_cmd(m);
             unlock();
             ask_redraw();
+            last_cmd = esp_timer_get_time();
         }
         lock();
+        bool want = poll_wanted(esp_timer_get_time(), last_cmd);
+        if (s_on && want == quiet) {
+            quiet = !want;
+            ESP_LOGI(TAG, "I2C %s", quiet ? "quiet (no polling until the next command)" : "polling");
+        }
         if (s_scanning) {
             scan_poll();
-        } else {
+        } else if (want) {
             poll_status();
         }
         int64_t due = s_freq_save_due;
@@ -1031,6 +1087,30 @@ esp_err_t fm_init(void)
     i2c_master_bus_handle_t bus = NULL;
     esp_err_t err = ESP_FAIL;
     bool found = false;
+    {
+        /* idle bus check: with pull-ups both lines must read 1; 0 = shorted / held low */
+        int pins[2] = {FM_SDA, FM_SCL};
+        int lv[2][3];
+        for (int i = 0; i < 2; i++) {
+            gpio_reset_pin(pins[i]);
+            gpio_set_direction(pins[i], GPIO_MODE_INPUT);
+            gpio_set_pull_mode(pins[i], GPIO_PULLUP_ONLY);
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+        for (int i = 0; i < 2; i++) {
+            lv[i][0] = gpio_get_level(pins[i]);
+        }
+        for (int i = 0; i < 2; i++) {
+            gpio_set_pull_mode(pins[i], GPIO_PULLDOWN_ONLY);
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+        for (int i = 0; i < 2; i++) {
+            lv[i][1] = gpio_get_level(pins[i]);
+            gpio_set_pull_mode(pins[i], GPIO_FLOATING);
+        }
+        ESP_LOGI(TAG, "idle lines: SDA(GPIO%d) pull-up %d pull-down %d, SCL(GPIO%d) pull-up %d pull-down %d",
+                 pins[0], lv[0][0], lv[0][1], pins[1], lv[1][0], lv[1][1]);
+    }
     const int try_pins[2][2] = {{FM_SDA, FM_SCL}, {FM_SCL, FM_SDA}};
     for (int k = 0; k < 2 && !found; k++) {
         i2c_master_bus_config_t bus_cfg = {
@@ -1069,6 +1149,12 @@ esp_err_t fm_init(void)
     }
     s_present = found ? 1 : 0;
     ESP_LOGI(TAG, "RDA5807M %s SDA=%d SCL=%d", found ? "found" : "NOT found", FM_SDA, FM_SCL);
+    if (found) {
+        /* all register access goes through 0x11 (random access): say which address answers */
+        bool a10 = i2c_master_probe(bus, RDA5807_ADDR, 80) == ESP_OK;
+        bool a11 = i2c_master_probe(bus, RDA5807_ADDR_RAND, 80) == ESP_OK;
+        ESP_LOGI(TAG, "address 0x10 %s, 0x11 %s", a10 ? "ACK" : "no answer", a11 ? "ACK" : "no answer");
+    }
     if (KIT_FM_I2S_OUT) {
         ESP_LOGI(TAG, "RDA5807FP I2S mode: SD -> GPIO%d, SCK/WS from the DAC lines", FM_I2S_DIN);
     }
@@ -1093,14 +1179,26 @@ esp_err_t fm_init(void)
         return err;
     }
 
-    fm_write(0x02, 0x0002);
+    {
+        uint16_t r0 = 0, r2 = 0, r3 = 0;
+        bool ok0 = fm_read_ok(0x00, &r0);
+        bool ok2 = fm_read_ok(0x02, &r2);
+        bool ok3 = fm_read_ok(0x03, &r3);
+        ESP_LOGI(TAG, "before reset: 00H %s0x%04X 02H %s0x%04X 03H %s0x%04X", ok0 ? "" : "FAIL ", r0,
+                 ok2 ? "" : "FAIL ", r2, ok3 ? "" : "FAIL ", r3);
+        uint8_t b[3] = {0x02, 0x00, 0x02};
+        esp_err_t we = i2c_master_transmit(s_rand, b, sizeof(b), 50);
+        uint16_t r = 0;
+        bool rd = fm_read_ok(0x00, &r);
+        ESP_LOGI(TAG, "soft reset write: %s, chip id read: %s 0x%04X", esp_err_to_name(we), rd ? "ok" : "FAIL", r);
+    }
     vTaskDelay(pdMS_TO_TICKS(50));
     s_reg02 = FM_REG02_ON;
     fm_write(0x02, s_reg02);
     vTaskDelay(pdMS_TO_TICKS(80));
     apply_chip();
     fm_write(0x06, FM_REG06);
-    fm_write(0x02, FM_REG02_OFF);
+    fm_power_down();
     s_on = 0;
 
     BaseType_t ok = xTaskCreatePinnedToCore(fm_task, "fm", 4096, NULL, NR_PRIO_INPUT, NULL, NR_CORE_INPUT);

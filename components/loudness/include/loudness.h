@@ -23,6 +23,10 @@ float loudness_boost_db(int vol_pct);
 /* In-place, interleaved stereo int16 (L,R,...), `frames` pairs.
  * gain: linear factor (0..1) applied in float BEFORE the filters: the volume, already
  * limited to 10^(-loudness_boost_db()/20) by the caller (no headroom logic in here).
+ * gain0/ramp: the first `ramp` frames go linearly from gain0 to gain (gain of the last
+ * block -> this one), so a volume/AGC change does not step at the block edge (click).
+ * ramp 0 = gain for the whole block.
  * rate: current I2S sample rate (coefficients are recomputed when it changes).
  * Output is hard-clamped to -32768..32767. */
-void loudness_process(int16_t *lr, int frames, uint32_t rate, int vol_pct, float gain);
+void loudness_process(int16_t *lr, int frames, uint32_t rate, int vol_pct, float gain0, float gain,
+                      int ramp);

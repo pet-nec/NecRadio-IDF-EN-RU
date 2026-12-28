@@ -39,7 +39,7 @@
 #define PANEL_MADCTL 0x60
 #define PANEL_IPS 1
 #define PANEL_SPI_MODE 3
-#define PANEL_SPI_HZ 40000000
+#define PANEL_SPI_HZ 26000000
 #elif defined(DISP_ST7789_240x240)
 #define LCD_NATIVE_W 240
 #define LCD_NATIVE_H 240

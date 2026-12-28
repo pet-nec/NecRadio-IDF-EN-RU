@@ -12,6 +12,7 @@ typedef struct {
     bool hour_chime;
     int chime_from;  /* hourly time announcement: first hour (0..23) */
     int chime_to;    /* last hour; from > to wraps over midnight */
+    int chime_vol;   /* time signal volume: 0 = auto (radio + 18), 5..100 fixed */
     bool i2s_ext;
     bool touch_ui;
     uint8_t touch_rot; /* touch turned clockwise, in quarters: 0, 1=90, 2=180, 3=270 */

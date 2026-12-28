@@ -63,7 +63,8 @@
 #ifndef BL_PIN
 #define BL_PIN 1
 #endif
-#define BL_LEDC_FREQ 5000
+/* above hearing: 5 kHz backlight current pulses reached the amplifier as a whine */
+#define BL_LEDC_FREQ 25000
 #define BL_LEDC_RES 8
 
 #define TOUCH_XPT2046

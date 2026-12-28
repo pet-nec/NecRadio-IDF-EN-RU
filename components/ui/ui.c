@@ -1456,20 +1456,43 @@ static const char *menu_sleep_label(char *buf, size_t n)
     return buf;
 }
 
+static signed char tab_icon(ui_mode_t m)
+{
+    switch (m) {
+    case UI_MAIN: return DISP_ICON_PLAYER;
+    case UI_LIST: return DISP_ICON_RADIO;
+    case UI_SD: return DISP_ICON_SD;
+    case UI_DLNA: return DISP_ICON_DLNA;
+    case UI_FM: return DISP_ICON_FM;
+    case UI_BT: return DISP_ICON_BT;
+    case UI_YA: return DISP_ICON_YANDEX;
+    case UI_AU: return DISP_ICON_AUDIUS;
+    case UI_JA: return DISP_ICON_JAMENDO;
+    case UI_CLOCK: return DISP_ICON_CLOCK;
+    case UI_WEATHER: return DISP_ICON_WEATHER;
+    case UI_SEARCH: return DISP_ICON_SEARCH;
+    default: return DISP_ICON_NONE;
+    }
+}
+
 static void draw_menu(void)
 {
     const char *lab[TAB_ALL_N + 2];
+    signed char icon[TAB_ALL_N + 2];
     char loud[64];
     char sleep[64];
     int n = TAB_N;
     for (int i = 0; i < n; i++) {
         lab[i] = k_tab_lab[i];
+        icon[i] = tab_icon(k_tabs[i]);
     }
+    icon[MENU_LOUD] = DISP_ICON_NONE;  /* switches keep their text: it shows the state */
+    icon[MENU_SLEEP] = DISP_ICON_NONE;
     lab[MENU_LOUD] = menu_loud_label(loud, sizeof(loud));
     lab[MENU_SLEEP] = menu_sleep_label(sleep, sizeof(sleep));
     display_set_nav_focus(s_menu_sel == MENU_N ? 1 : 0);  /* HOME focused with the knob */
     int lit = (player_loudness() ? 1 << MENU_LOUD : 0) | (s_sleep_end ? 1 << MENU_SLEEP : 0);
-    display_draw_menu_ex(lab, MENU_N, s_menu_sel, lit);
+    display_draw_menu_icons(lab, icon, MENU_N, s_menu_sel, lit);
     display_set_nav_focus(0);
 }
 

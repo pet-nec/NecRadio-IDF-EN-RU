@@ -67,7 +67,8 @@
 #define SD_SCK   12
 
 #define BL_PIN 1
-#define BL_LEDC_FREQ 5000
+/* above hearing: 5 kHz backlight current pulses reached the amplifier as a whine */
+#define BL_LEDC_FREQ 25000
 #define BL_LEDC_RES 8
 
 #ifndef FM_SDA

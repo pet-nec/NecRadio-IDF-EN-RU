@@ -107,7 +107,8 @@ static void make_coefs(int step, uint32_t rate)
     ESP_LOGD(TAG, "%lu Hz: bass +%.1f dB, treble +%.1f dB", (unsigned long)rate, bass, treble);
 }
 
-void loudness_process(int16_t *lr, int frames, uint32_t rate, int vol_pct, float gain)
+void loudness_process(int16_t *lr, int frames, uint32_t rate, int vol_pct, float gain0, float gain,
+                      int ramp)
 {
     if (!lr || frames <= 0) {
         return;
@@ -140,12 +141,23 @@ void loudness_process(int16_t *lr, int frames, uint32_t rate, int vol_pct, float
     if (g < 0.0f) {
         g = 0.0f;
     }
+    /* the first `ramp` frames go from gain0 to gain: a gain step at the block edge clicks */
+    float g0 = gain0 * (1.0f / 32768.0f);
+    if (g0 < 0.0f) {
+        g0 = 0.0f;
+    }
+    if (ramp > frames) {
+        ramp = frames;
+    }
+    float dg = ramp > 0 ? (g - g0) / (float)ramp : 0.0f;
+    int pos = 0;
 
     while (frames > 0) {
         int n = frames > LD_CHUNK ? LD_CHUNK : frames;
-        for (int i = 0; i < n; i++) {
-            s_buf[0][i] = (float)lr[2 * i] * g;
-            s_buf[1][i] = (float)lr[2 * i + 1] * g;
+        for (int i = 0; i < n; i++, pos++) {
+            float gi = pos < ramp ? g0 + dg * (float)pos : g;
+            s_buf[0][i] = (float)lr[2 * i] * gi;
+            s_buf[1][i] = (float)lr[2 * i + 1] * gi;
         }
         for (int c = 0; c < 2; c++) {
             dsps_biquad_f32(s_buf[c], s_buf[c], n, s_coef_lo, s_w_lo[c]);

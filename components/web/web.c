@@ -1721,16 +1721,16 @@ static char *clock_json(void)
     settings_t *s = settings_get();
     struct tm ti;
     int syn = clock_get_local(&ti);
-    char prefix[640];
+    char prefix[704];
     snprintf(prefix, sizeof(prefix),
              "{\"alarmOn\":%s,\"alarmH\":%d,\"alarmM\":%d,\"alarmVol\":%d,\"alarmSt\":%d,"
              "\"alarmDays\":%d,\"alarmOffOn\":%s,\"alarmOffH\":%d,\"alarmOffM\":%d,"
-             "\"chimeOn\":%s,\"chimeFrom\":%d,\"chimeTo\":%d,"
+             "\"chimeOn\":%s,\"chimeFrom\":%d,\"chimeTo\":%d,\"chimeVol\":%d,"
              "\"tz\":\"%s\",\"tzManual\":%s,\"clockSec\":%s,"
              "\"synced\":%s,\"timeSrc\":%d,\"y\":%d,\"mo\":%d,\"d\":%d,\"hh\":%d,\"mm\":%d,\"ss\":%d,",
              s->alarm_on ? "true" : "false", s->alarm_h, s->alarm_m, s->alarm_vol, s->alarm_st,
              s->alarm_days, s->alarm_off_on ? "true" : "false", s->alarm_off_h, s->alarm_off_m,
-             s->hour_chime ? "true" : "false", s->chime_from, s->chime_to,
+             s->hour_chime ? "true" : "false", s->chime_from, s->chime_to, s->chime_vol,
              clock_tz_name(), clock_tz_is_manual() ? "true" : "false", s->clock_sec ? "true" : "false",
              syn ? "true" : "false", syn ? clock_source() : 0,
              syn ? ti.tm_year + 1900 : 0,
@@ -1907,6 +1907,11 @@ static esp_err_t handle_alarmsave(httpd_req_t *req)
     s->alarm_off_m = clampi(query_int(req, "om", s->alarm_off_m), 0, 59);
     s->chime_from = clampi(query_int(req, "chf", s->chime_from), 0, 23);
     s->chime_to = clampi(query_int(req, "cht", s->chime_to), 0, 23);
+    int chv = query_int(req, "chv", -1);  /* time signal volume, 0 = auto */
+    if (chv >= 0) {
+        player_set_chime_vol(chv);
+        s->chime_vol = player_chime_vol();
+    }
     int chon = query_int(req, "chon", -1);
     if (chon == 0 || chon == 1) {
         s->hour_chime = chon == 1;

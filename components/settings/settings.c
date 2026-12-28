@@ -49,6 +49,7 @@ void settings_load(void)
     s.hour_chime = true;
     s.chime_from = 7;
     s.chime_to = 21;
+    s.chime_vol = 0;
     s.i2s_ext = KIT_EXT_DAC ? true : false;
     s.touch_ui = KIT_TOUCH ? true : false;
     s.touch_rot = KIT_TOUCH180 ? 2 : 0;
@@ -178,6 +179,10 @@ void settings_load(void)
         s.alarm_off_m = nvs_i(nvs, "alOffM", 0);
         s.chime_from = nvs_i(nvs, "chFrom", 7);
         s.chime_to = nvs_i(nvs, "chTo", 21);
+        s.chime_vol = nvs_i(nvs, "chVol", 0);
+        if (s.chime_vol < 0 || s.chime_vol > 100) {
+            s.chime_vol = 0;
+        }
         if (s.chime_from < 0 || s.chime_from > 23) {
             s.chime_from = 7;
         }
@@ -282,6 +287,7 @@ static void alarm_nvs_write(void)
     nvs_set_i32(nvs, "alOffM", s.alarm_off_m);
     nvs_set_i32(nvs, "chFrom", s.chime_from);
     nvs_set_i32(nvs, "chTo", s.chime_to);
+    nvs_set_i32(nvs, "chVol", s.chime_vol);
     esp_err_t err = nvs_commit(nvs);
     nvs_close(nvs);
     if (err != ESP_OK) {

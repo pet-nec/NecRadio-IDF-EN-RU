@@ -90,6 +90,9 @@ const char *player_debug(void);
 void player_vu_take(int *left, int *right);
 bool player_play_chime(const char *path);
 bool player_play_hour_chime(int hour);
+/* time signal volume: 0 = auto (radio volume + 18), 5..100 = fixed; NVS key "chVol" */
+void player_set_chime_vol(int pct);
+int player_chime_vol(void);
 bool player_http_lock_timeout(int ms);
 void player_http_unlock(void);
 void player_set_stream_url_cb(void (*cb)(const char *url));
