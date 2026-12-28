@@ -221,10 +221,27 @@ typedef struct {
     int volume;            /* 0..100 */
     int service;           /* 0 Yandex, 1 Audius, 2 Jamendo (same screen, own header and sign) */
     const char *wave_label; /* Audius / Jamendo: genre / list on the big button */
+    int focus;             /* YA_BTN_* under the encoder cursor, 0 = none */
 } display_ya_info_t;
 
+/* buttons of that screen, also the result of display_ya_hit() */
+enum {
+    YA_BTN_WAVE = 1,
+    YA_BTN_PREV,
+    YA_BTN_PLAY,
+    YA_BTN_STOP,
+    YA_BTN_NEXT,
+    YA_BTN_VOL_DOWN,
+    YA_BTN_VOL_UP,
+    YA_BTN_VOL_BAR,
+    /* not from display_ya_hit(): common to all tabs */
+    YA_BTN_PWR,
+    YA_BTN_HOME,
+    YA_BTN_MENU,
+};
+
 void display_draw_ya(const display_ya_info_t *info);
-/* 0 none, 1 MY WAVE, 2 PREV, 3 PLAY/PAUSE, 4 STOP, 5 NEXT */
+/* 0 none, else YA_BTN_WAVE .. YA_BTN_VOL_BAR */
 int display_ya_hit(int x, int y);
 
 typedef struct {

@@ -2621,6 +2621,40 @@ static void ya_row_geom(int *start, int *btn_w, int *gap)
     *start = UX(10);
 }
 
+/* encoder cursor: a frame, as a lit button alone looks like POWER in its ON state */
+static void ya_focus_frame(int focus)
+{
+    int x, y, w, h;
+    if (focus == YA_BTN_WAVE) {
+        ya_wave_rect(&x, &y, &w, &h);
+    } else if (focus >= YA_BTN_PREV && focus <= YA_BTN_NEXT) {
+        int start, gap;
+        ya_row_geom(&start, &w, &gap);
+        x = start + (focus - YA_BTN_PREV) * (w + gap);
+        y = YA_ROW_Y;
+        h = UY(28);
+    } else if (focus == YA_BTN_PWR) {
+        x = SRC_PWR_X;
+        y = SRC_PWR_Y;
+        w = SRC_PWR_W;
+        h = SRC_PWR_H;
+    } else if (focus == YA_BTN_HOME) {
+        x = NAV_BACK_X;
+        y = NAV_BTN_Y;
+        w = NAV_BTN_W;
+        h = NAV_BTN_H;
+    } else if (focus == YA_BTN_MENU) {
+        x = TAB_BTN_X;
+        y = TAB_BTN_Y;
+        w = TAB_BTN_W;
+        h = TAB_BTN_H;
+    } else {
+        return;
+    }
+    display_draw_round_rect(x, y, w, h, 6, COL_ACCENT);
+    display_draw_round_rect(x + 1, y + 1, w - 2, h - 2, 5, COL_ACCENT);
+}
+
 /* one-line text in [x, x + max), cut with ".." */
 static void ya_text(int x, int y, int max, uint16_t col, const char *s)
 {
@@ -2701,7 +2735,8 @@ void display_draw_ya(const display_ya_info_t *info)
 
     int wx, wy, ww, wh;
     ya_wave_rect(&wx, &wy, &ww, &wh);
-    display_draw_button(wx, wy, ww, wh, info->service ? wave : TR("МОЯ ВОЛНА", "MY WAVE"), 0, 1);
+    display_draw_button(wx, wy, ww, wh, info->service ? wave : TR("МОЯ ВОЛНА", "MY WAVE"),
+                        info->focus == YA_BTN_WAVE, 1);
 
     if (ya_has_vol()) {
         display_draw_button(VOL_MINUS_X, YA_VOL_Y, VOL_BTN_W, VOL_BTN_H, "-", 0, 2);
@@ -2724,9 +2759,10 @@ void display_draw_ya(const display_ya_info_t *info)
     const char *lab[YA_ROW_N] = {TR("ПРЕД", "PREV"), info->playing ? TR("ПАУЗА", "PAUSE") : TR("ПУСК", "PLAY"),
                                  TR("СТОП", "STOP"), TR("СЛЕД", "NEXT")};
     for (int i = 0; i < YA_ROW_N; i++) {
-        display_draw_button(start + i * (bw + gap), YA_ROW_Y, bw, UY(28), lab[i], 0, 1);
+        display_draw_button(start + i * (bw + gap), YA_ROW_Y, bw, UY(28), lab[i], info->focus == YA_BTN_PREV + i, 1);
     }
     draw_nav_buttons(0);
+    ya_focus_frame(info->focus);
 
     display_flush();
     if (s_mu) {
@@ -2739,17 +2775,17 @@ int display_ya_hit(int x, int y)
     int wx, wy, ww, wh;
     ya_wave_rect(&wx, &wy, &ww, &wh);
     if (x >= wx && x < wx + ww && y >= wy - UY(6) && y < wy + wh + UY(6)) {
-        return 1;
+        return YA_BTN_WAVE;
     }
     if (ya_has_vol() && y >= YA_VOL_Y - UY(4) && y <= YA_VOL_Y + VOL_BTN_H + UY(4)) {
         if (x >= VOL_MINUS_X && x < VOL_MINUS_X + VOL_BTN_W) {
-            return 6;
+            return YA_BTN_VOL_DOWN;
         }
         if (x >= VOL_PLUS_X && x < VOL_PLUS_X + VOL_BTN_W) {
-            return 7;
+            return YA_BTN_VOL_UP;
         }
         if (x >= VOL_BAR_X && x <= VOL_BAR_X + VOL_BAR_W) {
-            return 8;
+            return YA_BTN_VOL_BAR;
         }
     }
     if (y >= YA_ROW_Y - UY(4) && y <= YA_ROW_Y + UY(28) + UY(4)) {
@@ -2758,7 +2794,7 @@ int display_ya_hit(int x, int y)
         for (int i = 0; i < YA_ROW_N; i++) {
             int bx = start + i * (bw + gap);
             if (x >= bx - gap / 2 && x < bx + bw + gap / 2) {
-                return 2 + i;
+                return YA_BTN_PREV + i;
             }
         }
     }
