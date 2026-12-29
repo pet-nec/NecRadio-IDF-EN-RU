@@ -123,17 +123,20 @@ jobs:
           - Radios with the old layout (3 MB slots: last USB flash before 2.8.4; network updates never change the layout) cannot update over the network: flash them over USB once.
           - bootloader.bin, partition-table.bin, spiffs.bin, storage.bin (hourly chimes) — pieces the flash page assembles into a full write. The page itself: https://pet-nec.github.io/NecRadio-IDF-EN-RU/
           EOF
+          # NecRadio-notice.json, and padded update files when this release needs a USB flash
+          python3 tools/ci/release_assets.py --version "$VERSION" --notes "$notes_file" --out release
           assets=(
-            dist/NecRadio-update.bin
-            dist/NecRadio-update-en.bin
-            dist/NecRadio-full.bin
-            dist/NecRadio-full-en.bin
-            dist/NecRadio-devkit-update.bin
-            dist/NecRadio-devkit-update-en.bin
-            dist/bootloader.bin
-            dist/partition-table.bin
-            dist/spiffs.bin
-            dist/storage.bin
+            release/NecRadio-update.bin
+            release/NecRadio-update-en.bin
+            release/NecRadio-full.bin
+            release/NecRadio-full-en.bin
+            release/NecRadio-devkit-update.bin
+            release/NecRadio-devkit-update-en.bin
+            release/bootloader.bin
+            release/partition-table.bin
+            release/spiffs.bin
+            release/storage.bin
+            release/NecRadio-notice.json
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber

@@ -43,18 +43,37 @@ static void wr(spi_device_handle_t spi, int dc, const void *buf, int bits)
     gpio_set_level(TFT_DC, dc);
     spi_transaction_t t = {
         .length = (size_t)bits,
-        .tx_buffer = buf,
     };
-    spi_device_polling_transmit(spi, &t);
+    if (bits <= 32) {
+        /* commands and window bounds: inside the descriptor. The UI task stack is in PSRAM,
+         * so a pointer to it made the driver allocate a DMA copy for every single byte. */
+        t.flags = SPI_TRANS_USE_TXDATA;
+        memcpy(t.tx_data, buf, (size_t)(bits + 7) / 8);
+    } else {
+        t.tx_buffer = buf;
+    }
+    esp_err_t err = spi_device_polling_transmit(spi, &t);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "send %d bits: %s", bits, esp_err_to_name(err));
+    }
 }
 
 /* TFT, touch and SD share this bus. CS is GPIO, not spics, so it must not go
  * low until this device owns the bus, and it must stay owned until CS rises.
  * Otherwise an SD read (the weather clip) clocks in while the panel is selected
- * and the JPEG never decodes. */
+ * and the JPEG never decodes.
+ * The idle level of SCK differs too: touch and SD are SPI mode 0 (low), ST7789 / ST7796
+ * mode 3 (high). The driver switches it only when a transfer starts. With CS already low
+ * the panel took that edge for a clock bit and lost the command - always the first one
+ * after a touch read, CASET: the whole frame poured into the VU column, or the VU bars
+ * became a line across the screen. One byte with CS high switches the level first. */
 static void cs_begin(spi_device_handle_t spi)
 {
     spi_device_acquire_bus(spi, portMAX_DELAY);
+    if (PANEL_SPI_MODE != 0) {
+        const uint8_t nop = 0x00;
+        wr(spi, 0, &nop, 8);
+    }
     gpio_set_level(TFT_CS, 0);
 }
 

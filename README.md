@@ -86,6 +86,13 @@ A release contains:
 Network updates never change the partition table. A radio whose last USB flash was before 2.8.4 still has 3 MB app slots, and the image with both voices (about 3.8 MB) does not fit them: the update page reports that the firmware is larger than the slot. Flash such a radio over USB once (page, `Z-Flash.bat` or `NecRadio-full.bin`); after that it updates over the network again.
 - `bootloader.bin`, `partition-table.bin`, `spiffs.bin`, `storage.bin` — pieces of a full write. `storage.bin` holds the built-in hourly chimes (`chime/ru/`, MP3 96 kbit/s mono, made by `tools/make_chime.ps1`) for the `storage` partition; a `mayak-HH-00.mp3` on the SD card or USB stick still takes priority. The page does not download these from the release (a release file has no CORS header). It loads the copies GitHub Pages got from the same build.
 
+### Releases that need a USB flash
+
+A web update writes only the program, not the bootloader. For a release that changes the bootloader or the partition table, tick "Нужна перепрошивка по USB" in the `release.bat` window (it is ticked by itself when `bootloader_components/` or `partitions.csv` changed since the last tag) and edit the message in both languages. `release.bat` then raises `level` in `components/web/usb_notice.json`.
+
+- The file is published in every release as `NecRadio-notice.json`. A radio on 2.8.14 or newer whose bootloader has a lower level shows the message instead of the Install button, also for later releases, until it is flashed over USB.
+- 2.8.10 to 2.8.13 do not know that file. For them the `*-update*.bin` files of such a release are padded past the 5 MB slot, so they show their own "reflash over USB" notice. The flash page keeps the normal files.
+
 `tools/github_release/publish_release.ps1` can also upload one local `NecRadio-update.bin` and mark that release latest. A version tag is enough for a normal publish.
 
 ## Third-party code

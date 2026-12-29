@@ -451,6 +451,7 @@ static void qspi_send_native_stripe(const uint16_t *be_pixels, int count, bool f
 static int s_bl_now = 80;
 static int s_bl_wake = 80;
 static int s_bl_sleep;
+static int s_bl_lit;  /* 0 from power-on to the first boot screen: panel start is not shown */
 
 static void bl_apply(int percent)
 {
@@ -464,6 +465,9 @@ static void bl_apply(int percent)
         percent = 100;
     }
     s_bl_now = percent;
+    if (!s_bl_lit) {
+        return;  // remembered, backlight_first_light() applies it
+    }
     /* 100% = 256 of 8 bits: steady on, no PWM pulses at all (255 still pulsed) */
     uint32_t duty = percent >= 100 ? 256 : (uint32_t)percent * 255 / 100;
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
@@ -504,7 +508,8 @@ void display_wake_backlight(void)
     bl_apply(s_bl_wake);
 }
 
-static void backlight_on(void)
+/* PWM ready, light still off */
+static void backlight_init(void)
 {
     if (BL_PIN < 0) {
         return;
@@ -516,8 +521,8 @@ static void backlight_on(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
+    gpio_set_level(BL_PIN, 0);
     gpio_config(&io);
-    gpio_set_level(BL_PIN, 1);
 
     ledc_timer_config_t timer = {
         .speed_mode = LEDC_LOW_SPEED_MODE,
@@ -532,7 +537,7 @@ static void backlight_on(void)
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .channel = LEDC_CHANNEL_0,
         .timer_sel = LEDC_TIMER_0,
-        .duty = 204,
+        .duty = 0,
         .hpoint = 0,
     };
     ESP_ERROR_CHECK(ledc_channel_config(&ch));
@@ -548,7 +553,7 @@ esp_err_t display_init(void)
     s_h = TFT_H;
     s_touch_ui = KIT_TOUCH;
     s_mu = xSemaphoreCreateRecursiveMutex();
-    backlight_on();
+    backlight_init();
 
     size_t fb_bytes = (size_t)s_w * (size_t)s_h * sizeof(uint16_t);
     s_fb = heap_caps_malloc(fb_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -617,6 +622,9 @@ esp_err_t display_init(void)
 
     for (size_t i = 0; i < g_axs15231b_jc3248_init_len; i++) {
         const axs15231b_lcd_init_cmd_t *c = &g_axs15231b_jc3248_init[i];
+        if (c->cmd == 0x29) {
+            display_flush();  /* s_fb is black: no random panel memory at display-on */
+        }
         if (c->data_bytes) {
             qspi_cmd_data((uint8_t)c->cmd, c->data, c->data_bytes);
         } else {
@@ -2121,6 +2129,23 @@ void display_flush_rect(int x, int y, int w, int h)
     }
 }
 
+/* Power-on: the light comes on together with the finished title, never before it.
+ * A flush only fills the panel memory, the glass follows a refresh later, and right
+ * after display-on the panel may still show random memory: send the title twice and
+ * wait in the dark each time. */
+#define BL_DARK_MS 120
+static void backlight_first_light(void)
+{
+    if (s_bl_lit) {
+        return;
+    }
+    vTaskDelay(pdMS_TO_TICKS(BL_DARK_MS));
+    display_flush();
+    vTaskDelay(pdMS_TO_TICKS(BL_DARK_MS));
+    s_bl_lit = 1;
+    bl_apply(s_bl_now);
+}
+
 void display_boot_screen(const char *msg)
 {
     if (s_mu) {
@@ -2140,6 +2165,7 @@ void display_boot_screen(const char *msg)
     if (s_mu) {
         xSemaphoreGiveRecursive(s_mu);
     }
+    backlight_first_light();  /* only the first call after power-on does anything */
     if (msg && msg[0]) {
         ESP_LOGI(TAG, "%s", msg);
     }

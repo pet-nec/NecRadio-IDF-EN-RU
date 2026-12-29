@@ -1,6 +1,8 @@
 ﻿# Релиз NecRadio. Запускается из release.bat.
 # Весь порядок здесь, а не в .bat: cmd с chcp 65001 читает строки .bat с русским
 # текстом со сдвигом и выполняет их обрывки (вопрос о номере версии пропадал).
+# Там же галочка «нужна перепрошивка по USB»: текст уходит в components/web/usb_notice.json,
+# радио показывают его вместо кнопки «Установить» (netupd.c, tools/ci/release_assets.py).
 # Порядок: номер версии -> проверка -> публикация правок (publish.bat) -> номер в
 # исходники -> push main -> тег. По тегу GitHub Actions сам собирает релиз.
 # Токен GitHub этот файл не читает.
@@ -44,10 +46,25 @@ function Invoke-Git {
     return $LASTEXITCODE
 }
 
+# Правки, которые веб-обновление на радио не запишет: загрузчик и разметка памяти.
+function Get-UsbChanges {
+    $paths = @('bootloader_components', 'partitions.csv')
+    $last = (& git describe --tags --abbrev=0 --match 'v*' 2>$null | Out-String).Trim()
+    $list = @()
+    if ($last) { $list += @(& git diff --name-only $last -- $paths 2>$null) }
+    $list += @(& git ls-files --others --exclude-standard -- $paths 2>$null)
+    return @($list | Where-Object { $_ } | Select-Object -Unique)
+}
+
+# Ответ о перепрошивке по USB: заполняет Ask-Version
+$script:usb = $false
+$script:usbRu = 'Для корректной работы новой версии радио нужно один раз прошить по USB-кабелю.'
+$script:usbEn = 'The new version needs one USB cable flash to work correctly.'
+
 # Окно поверх всех окон, номер уже вписан и выделен: можно сразу набрать свой.
 # Возвращает введённый текст, $null — «Отмена» или окно закрыто.
 # Без рабочего стола (или NECRADIO_NO_GUI=1) — вопрос в консоли.
-function Ask-Version([string]$proposed) {
+function Ask-Version([string]$proposed, [string[]]$usbFiles) {
     if ($env:NECRADIO_NO_GUI -ne '1' -and [Environment]::UserInteractive) {
         try {
             Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -58,28 +75,63 @@ function Ask-Version([string]$proposed) {
             $f.FormBorderStyle = 'FixedDialog'
             $f.MaximizeBox = $false
             $f.MinimizeBox = $false
-            $f.ClientSize = New-Object Drawing.Size 380, 150
+            $f.ClientSize = New-Object Drawing.Size 520, 392
             $f.Font = New-Object Drawing.Font 'Segoe UI', 10
             $l = New-Object Windows.Forms.Label
             $l.Text = "Предлагаю номер $proposed.`nНапишите свой (например 2.8.1) или оставьте этот."
             $l.Location = New-Object Drawing.Point 12, 12
-            $l.Size = New-Object Drawing.Size 356, 44
+            $l.Size = New-Object Drawing.Size 496, 44
             $f.Controls.Add($l)
             $t = New-Object Windows.Forms.TextBox
             $t.Text = $proposed
             $t.Location = New-Object Drawing.Point 12, 62
-            $t.Size = New-Object Drawing.Size 356, 26
+            $t.Size = New-Object Drawing.Size 496, 26
             $f.Controls.Add($t)
+            $c = New-Object Windows.Forms.CheckBox
+            $c.Text = 'Нужна перепрошивка по USB (веб-обновление не предлагать)'
+            $c.Location = New-Object Drawing.Point 12, 100
+            $c.Size = New-Object Drawing.Size 496, 26
+            $f.Controls.Add($c)
+            $h = New-Object Windows.Forms.Label
+            $h.Location = New-Object Drawing.Point 12, 128
+            $h.Size = New-Object Drawing.Size 496, 40
+            $h.ForeColor = [Drawing.Color]::DimGray
+            $h.Text = if ($usbFiles.Count) {
+                'Отмечено само: после прошлой версии менялось то, что веб-обновление не записывает (' + (($usbFiles | ForEach-Object { ($_ -split '/')[0] } | Select-Object -Unique) -join ', ') + ').'
+            } else { 'Загрузчик и разметка памяти с прошлой версии не менялись.' }
+            $f.Controls.Add($h)
+            $boxes = @()
+            $top = 172
+            foreach ($row in @(@('Сообщение на русском:', $script:usbRu), @('Сообщение на английском:', $script:usbEn))) {
+                $rl = New-Object Windows.Forms.Label
+                $rl.Text = $row[0]
+                $rl.Location = New-Object Drawing.Point 12, $top
+                $rl.Size = New-Object Drawing.Size 496, 20
+                $f.Controls.Add($rl)
+                $rb = New-Object Windows.Forms.TextBox
+                $rb.Multiline = $true
+                $rb.ScrollBars = 'Vertical'
+                $rb.MaxLength = 300
+                $rb.Text = $row[1]
+                $rb.Location = New-Object Drawing.Point 12, ($top + 21)
+                $rb.Size = New-Object Drawing.Size 496, 56
+                $rb.Enabled = $false
+                $f.Controls.Add($rb)
+                $boxes += $rb
+                $top += 84
+            }
+            $c.Add_CheckedChanged({ foreach ($b in $boxes) { $b.Enabled = $c.Checked } })
+            $c.Checked = $usbFiles.Count -gt 0
             $ok = New-Object Windows.Forms.Button
             $ok.Text = 'OK'
             $ok.DialogResult = 'OK'
-            $ok.Location = New-Object Drawing.Point 186, 106
+            $ok.Location = New-Object Drawing.Point 326, 348
             $ok.Size = New-Object Drawing.Size 88, 32
             $f.Controls.Add($ok)
             $no = New-Object Windows.Forms.Button
             $no.Text = 'Отмена'
             $no.DialogResult = 'Cancel'
-            $no.Location = New-Object Drawing.Point 280, 106
+            $no.Location = New-Object Drawing.Point 420, 348
             $no.Size = New-Object Drawing.Size 88, 32
             $f.Controls.Add($no)
             $f.AcceptButton = $ok
@@ -89,6 +141,9 @@ function Ask-Version([string]$proposed) {
             Write-Host 'Открыто окно «NecRadio: номер версии» — впишите номер и нажмите OK.' -ForegroundColor Yellow
             $r = $f.ShowDialog()
             $text = $t.Text
+            $script:usb = $c.Checked
+            $script:usbRu = $boxes[0].Text
+            $script:usbEn = $boxes[1].Text
             $f.Dispose()
             if ($r -ne [Windows.Forms.DialogResult]::OK) { return $null }
             return $text
@@ -101,7 +156,19 @@ function Ask-Version([string]$proposed) {
     Write-Host 'Напишите свой номер (например 2.8.1) и нажмите Enter.' -ForegroundColor Yellow
     Write-Host "Чтобы взять $proposed, просто нажмите Enter." -ForegroundColor Yellow
     $typed = Read-Host 'Номер версии'
-    if ($null -eq $typed) { return '' }
+    if ($null -eq $typed) { $typed = '' }
+    $def = if ($usbFiles.Count) { 'д' } else { 'н' }
+    $a = Read-Host "Нужна перепрошивка по USB? д/н, Enter = $def"
+    if (-not $a) { $a = $def }
+    $script:usb = $a -match '^[дДyY]'
+    if ($script:usb) {
+        Write-Host "Сообщение: $script:usbRu"
+        $a = Read-Host 'Свой текст на русском или Enter'
+        if ($a) { $script:usbRu = $a }
+        Write-Host "Сообщение: $script:usbEn"
+        $a = Read-Host 'Свой текст на английском или Enter'
+        if ($a) { $script:usbEn = $a }
+    }
     return $typed
 }
 
@@ -132,13 +199,25 @@ $proposed = Read-TempLine 'necradio-next.txt'
 if (-not $proposed) {
     Stop-Release 'Не удалось прочитать предложенный номер.'
 }
-$typed = Ask-Version $proposed
+$typed = Ask-Version $proposed @(Get-UsbChanges)
 if ($null -eq $typed) {
     Stop-Release 'Релиз отменён: номер версии не выбран. Ничего не отправлено.'
 }
 $typed = $typed.Trim()
 $rel = if ($typed) { $typed } else { $proposed }
 Write-Host "Выбран номер: $rel"
+$usbRu = ($script:usbRu -replace '\s+', ' ').Trim()
+$usbEn = ($script:usbEn -replace '\s+', ' ').Trim()
+if ($script:usb) {
+    if (-not $usbRu -or -not $usbEn) {
+        Stop-Release 'Отмечена перепрошивка по USB, но текст сообщения пустой. Ничего не отправлено.'
+    }
+    Write-Host 'Релиз с перепрошивкой по USB. Радио покажет сообщение:' -ForegroundColor Yellow
+    Write-Host "  $usbRu"
+    Write-Host "  $usbEn"
+} else {
+    Write-Host 'Обычный релиз: радио предложит веб-обновление.'
+}
 
 # 3. Проверить номер и что такого тега ещё нет.
 $env:REL = $rel
@@ -182,10 +261,13 @@ if ($dirty) {
 # 5. Записать номер в исходники, отправить main и поставить тег.
 #    По тегу v2.2 GitHub Actions сам соберёт релиз.
 $env:NECRADIO_VER = $ver
+$env:NECRADIO_USB = if ($script:usb) { '1' } else { '0' }
+$env:NECRADIO_USB_RU = $usbRu
+$env:NECRADIO_USB_EN = $usbEn
 if ((Invoke-Helper 'bump') -ne 0) {
     Stop-Release 'Не удалось записать номер версии в исходники.'
 }
-& git add -- CMakeLists.txt components/app/include/app_features.h
+& git add -- CMakeLists.txt components/app/include/app_features.h components/web/usb_notice.json
 & git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
     & git commit -F (Join-Path (Temp-Dir) 'necradio-commit.txt')

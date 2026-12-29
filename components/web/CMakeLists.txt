@@ -37,6 +37,10 @@ idf_component_register(
         mbedtls
         esp_wifi
         esp_netif
+        json
+        spi_flash
+    EMBED_TXTFILES
+        "usb_notice.json"
     EMBED_FILES
         "${CMAKE_SOURCE_DIR}/data/webbg.jpg"
         "${CMAKE_SOURCE_DIR}/data/main.html.gz"

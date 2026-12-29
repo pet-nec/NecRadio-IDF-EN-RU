@@ -3136,9 +3136,15 @@ static esp_err_t handle_irbind(httpd_req_t *req)
 /* ---- firmware update from a LAN folder (netupd.c) ---- */
 static esp_err_t send_upd_json(httpd_req_t *req)
 {
-    char j[960];
-    netupd_json(j, sizeof(j));
-    return send_text(req, "application/json", j);
+    const size_t cap = 2048; /* release message: up to 700 bytes */
+    char *j = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!j) {
+        return send_text(req, "application/json", "{}");
+    }
+    netupd_json(j, cap);
+    esp_err_t e = send_text(req, "application/json", j);
+    heap_caps_free(j);
+    return e;
 }
 
 static esp_err_t handle_upd(httpd_req_t *req)

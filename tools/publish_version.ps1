@@ -168,6 +168,21 @@ if ($env:NECRADIO_DO -eq 'bump') {
     }
     Update-VersionFile 'CMakeLists.txt' 'set\(PROJECT_VER "[0-9]+\.[0-9]+(?:\.[0-9]+)?"\)' 'set(PROJECT_VER "@@")'
     Update-VersionFile 'components/app/include/app_features.h' '#define FW_VERSION "[0-9]+\.[0-9]+(?:\.[0-9]+)?"' '#define FW_VERSION "@@"'
+    # Релиз с перепрошивкой по USB: уровень +1 и текст для радио. Обычный релиз файл не
+    # трогает: радио, пропустившее такую версию, увидит сообщение и на следующих.
+    if ($env:NECRADIO_USB -eq '1') {
+        $path = Join-Path $root 'components\web\usb_notice.json'
+        $old = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+        $level = [int]$old.level
+        # повтор прерванного релиза с тем же номером: уровень уже поднят
+        if ($old.version -ne $ver) { $level++ }
+        $json = [ordered]@{
+            level = $level; version = $ver
+            ru = [string]$env:NECRADIO_USB_RU; en = [string]$env:NECRADIO_USB_EN
+        } | ConvertTo-Json
+        [IO.File]::WriteAllText($path, ($json -replace "`r`n", "`n") + "`n", $utf8)
+        Write-Host "Перепрошивка по USB: уровень $level"
+    }
     Write-CommitFile "Версия $ver"
     exit 0
 }

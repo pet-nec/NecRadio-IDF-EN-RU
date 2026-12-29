@@ -13,6 +13,10 @@
  * available"; the web page shows a banner and, on request, the radio downloads the file
  * and installs it into the other OTA slot, then reboots. Settings are not touched.
  *
+ * Some releases also change what a web update cannot write (the bootloader). Such a release
+ * has a higher "level" in NecRadio-notice.json next to the .bin; a radio whose bootloader
+ * carries a lower one gets the message from that file instead of the Install button.
+ *
  * One worker task does both the checks and the install, so they never overlap. Its stack
  * is in PSRAM (internal RAM is short while a stream plays); only the flash writes of an
  * install run in a short-lived small internal-stack task, because they switch the cache off. */
@@ -21,9 +25,11 @@
 #include <string.h>
 #include <strings.h>
 
+#include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
 #include "esp_crt_bundle.h"
+#include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -83,6 +89,92 @@ static char s_time[16];
 static char s_err[128];  /* Cyrillic messages take 2 bytes per letter */
 static volatile int64_t s_last_check_us;
 static volatile int s_big;          /* the last checked image is larger than the free OTA slot */
+
+/* usb_notice.json (written by release.bat) is in the program and, as NecRadio-notice.json,
+ * in every GitHub release. "level" grows with each release that needs a USB flash. */
+#define NU_NOTICE_ASSET "NecRadio-notice.json"
+#define NU_NOTICE_MAX 4096
+#define NU_BOOT_SIZE 0x8000 /* the partition table follows */
+
+extern const char usb_notice_start[] asm("_binary_usb_notice_json_start");
+
+typedef struct {
+    int level;
+    char ver[32];
+    char ru[640];
+    char en[640];
+} nu_notice_t;
+
+static int s_usb_have;              /* level of the bootloader in flash, 0 = no mark */
+static nu_notice_t *s_usb_own;      /* this program wants a newer bootloader (NULL = fine) */
+static nu_notice_t *s_usb_new;      /* text of the release on the server */
+static volatile int s_usb_need;     /* ... which this radio may only get over USB */
+
+static bool notice_parse(const char *txt, nu_notice_t *n)
+{
+    memset(n, 0, sizeof(*n));
+    cJSON *j = cJSON_Parse(txt);
+    const cJSON *lv = cJSON_GetObjectItem(j, "level");
+    bool ok = cJSON_IsNumber(lv);
+    if (ok) {
+        const char *v = cJSON_GetStringValue(cJSON_GetObjectItem(j, "version"));
+        const char *ru = cJSON_GetStringValue(cJSON_GetObjectItem(j, "ru"));
+        const char *en = cJSON_GetStringValue(cJSON_GetObjectItem(j, "en"));
+        n->level = lv->valueint;
+        strlcpy(n->ver, v ? v : "", sizeof(n->ver));
+        strlcpy(n->ru, ru ? ru : "", sizeof(n->ru));
+        strlcpy(n->en, en ? en : "", sizeof(n->en));
+    }
+    cJSON_Delete(j);
+    return ok;
+}
+
+static nu_notice_t *notice_alloc(void)
+{
+    return heap_caps_calloc(1, sizeof(nu_notice_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+/* The mark "NRUSBLVL=n;" of bootloader_components/nr_backlight_off/hooks.c. Call from a
+ * task with an internal stack: reading flash switches the cache off. */
+static int boot_usb_level(void)
+{
+    static const char mark[] = "NRUSBLVL=";
+    const size_t ml = sizeof(mark) - 1;
+    const size_t step = 1024, tail = 24; /* overlap: the mark may cross a block edge */
+    char *b = heap_caps_malloc(step + tail + 1, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    int level = 0;
+    if (!b) {
+        return 0;
+    }
+    for (size_t off = 0; off < NU_BOOT_SIZE && !level; off += step) {
+        size_t n = off + step + tail <= NU_BOOT_SIZE ? step + tail : step;
+        if (esp_flash_read(NULL, b, off, n) != ESP_OK) {
+            break;
+        }
+        b[n] = 0;
+        for (size_t i = 0; i < step && i + ml < n; i++) {
+            if (b[i] == mark[0] && memcmp(b + i, mark, ml) == 0) {
+                level = atoi(b + i + ml);
+                break;
+            }
+        }
+    }
+    free(b);
+    return level;
+}
+
+static void usb_level_init(void)
+{
+    s_usb_have = boot_usb_level();
+    s_usb_new = notice_alloc();
+    nu_notice_t *own = notice_alloc();
+    if (own && notice_parse(usb_notice_start, own) && own->level > s_usb_have) {
+        s_usb_own = own;
+        ESP_LOGW(TAG, "bootloader level %d, this version needs %d: flash once over USB", s_usb_have, own->level);
+    } else {
+        free(own);
+    }
+}
 
 /* Slots of the current layout are 5 MB; the old layout had 3 MB ones. */
 #define NU_SLOT_NEW_LAYOUT 0x500000
@@ -169,36 +261,38 @@ static int is_release_asset(const char *name, size_t n)
     return 0;
 }
 
-/* s_url stays what the user saved. s_fetch is what open_url requests. */
-static void prepare_fetch_url(void)
+/* s_url stays what the user saved. s_fetch is what open_url requests.
+ * false = the notice was asked for, but the address is not a GitHub release. */
+static bool prepare_fetch_url(bool notice)
 {
     snprintf(s_fetch, sizeof(s_fetch), "%s", s_url);
     if (!s_url[0] || !ci_has(s_url, "github.com") || !ci_has(s_url, "/releases/") ||
         !ci_has(s_url, "/download/")) {
-        return;
+        return !notice;
     }
     const char *slash = strrchr(s_url, '/');
     if (!slash || !slash[1]) {
-        return;
+        return !notice;
     }
     const char *name = slash + 1;
     size_t namelen = strcspn(name, "?#");
     if (!is_release_asset(name, namelen)) {
-        return;
+        return !notice;
     }
-    const char *want = NU_ASSET;
+    const char *want = notice ? NU_NOTICE_ASSET : NU_ASSET;
     if (strlen(want) == namelen && memcmp(name, want, namelen) == 0) {
-        return;
+        return true;
     }
     size_t prefix = (size_t)(name - s_url);
     const char *suffix = name + namelen;
     if (prefix + strlen(want) + strlen(suffix) + 1 > sizeof(s_fetch)) {
-        return;
+        return !notice;
     }
     memcpy(s_fetch, s_url, prefix);
     memcpy(s_fetch + prefix, want, strlen(want));
     memcpy(s_fetch + prefix + strlen(want), suffix, strlen(suffix) + 1);
     ESP_LOGI(TAG, "GitHub release file for this kit: %s", want);
+    return true;
 }
 
 static void url_load(void)
@@ -220,9 +314,11 @@ static void url_load(void)
     }
 }
 
-static esp_http_client_handle_t open_url(int64_t *len)
+static esp_http_client_handle_t open_url(int64_t *len, bool notice)
 {
-    prepare_fetch_url();
+    if (!prepare_fetch_url(notice)) {
+        return NULL;
+    }
     esp_http_client_config_t cfg = {
         .url = s_fetch,
         .timeout_ms = 10000,
@@ -337,11 +433,32 @@ static int ver_cmp(const char *a, const char *b)
     return 0;
 }
 
+/* The notice of the offered release. No file (older release, LAN folder) = no notice. */
+static bool fetch_notice(nu_notice_t *out)
+{
+    esp_http_client_handle_t c = open_url(NULL, true);
+    bool ok = false;
+    if (c) {
+        char *b = heap_caps_malloc(NU_NOTICE_MAX + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (b) {
+            int n = read_full(c, (uint8_t *)b, NU_NOTICE_MAX);
+            b[n] = 0;
+            ok = notice_parse(b, out);
+            free(b);
+        }
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+    s_err[0] = 0;
+    return ok;
+}
+
 static void do_check(void)
 {
     s_last_check_us = esp_timer_get_time();
     if (!s_url[0]) {
         s_avail = 0;
+        s_usb_need = 0;
         s_reach = 0;
         snprintf(s_err, sizeof(s_err), TR("не задан адрес обновления", "no update address set"));
         return;
@@ -353,8 +470,9 @@ static void do_check(void)
     s_state = NU_CHECKING;
     s_err[0] = 0;
     int64_t total = 0;
-    esp_http_client_handle_t c = open_url(&total);
+    esp_http_client_handle_t c = open_url(&total, false);
     if (!c) {
+        s_usb_need = 0;
         s_reach = 0;
         s_avail = 0;
         s_state = NU_IDLE;
@@ -366,6 +484,7 @@ static void do_check(void)
     esp_http_client_cleanup(c);
     const esp_app_desc_t *d = image_desc(head, n);
     if (!d) {
+        s_usb_need = 0;
         s_reach = 0;
         s_avail = 0;
         snprintf(s_err, sizeof(s_err), TR("это не файл обновления NecRadio (нужен NecRadio-update.bin)", "not a NecRadio update file (use NecRadio-update.bin)"));
@@ -379,20 +498,26 @@ static void do_check(void)
     s_reach = 1;
     s_err[0] = 0;
     int was = s_avail;
-    s_avail = memcmp(d->app_elf_sha256, run->app_elf_sha256, sizeof(run->app_elf_sha256)) != 0;
+    int avail = memcmp(d->app_elf_sha256, run->app_elf_sha256, sizeof(run->app_elf_sha256)) != 0;
     /* a different build is offered only if its version is newer: a radio flashed by hand
      * with v2.8 must not keep offering the v2.7 release. Unparsable versions: SHA only. */
-    if (s_avail) {
+    if (avail) {
         char rv[33];
         snprintf(rv, sizeof(rv), "%.32s", d->version);
         int vc = ver_cmp(rv, run->version);
         if (vc != 2 && vc <= 0) {
-            s_avail = 0;
+            avail = 0;
         }
     }
-    s_big = s_avail && image_too_big(total);
+    /* s_avail is what netupd_install() and the page trust: set it after the notice is known */
+    int usb = avail && s_usb_new && fetch_notice(s_usb_new) && s_usb_new->level > s_usb_have;
+    if (usb && !s_usb_need) {
+        ESP_LOGW(TAG, "v%s needs a USB flash (level %d, this radio has %d)", s_ver, s_usb_new->level, s_usb_have);
+    }
+    s_usb_need = usb;
+    s_big = avail && !usb && image_too_big(total);
+    s_avail = avail && !usb && !s_big;
     if (s_big) {
-        s_avail = 0;
         snprintf(s_err, sizeof(s_err), "%s", NU_ERR_TOO_BIG);
         ESP_LOGW(TAG, "v%s is %lld bytes, larger than the OTA slot", s_ver, (long long)total);
     }
@@ -485,7 +610,7 @@ static void do_install(void)
     s_err[0] = 0;
     player_stop();
     int64_t total = 0;
-    esp_http_client_handle_t c = open_url(&total);
+    esp_http_client_handle_t c = open_url(&total, false);
     if (!c) {
         s_state = NU_IDLE;
         return;
@@ -630,6 +755,7 @@ void netupd_start(void)
         return;
     }
     url_load();
+    usb_level_init();
     /* HTTP(S) checks only (TLS buffers are in PSRAM too): 6 KB of internal RAM back */
     if (xTaskCreatePinnedToCoreWithCaps(netupd_task, "netupd", 6144, NULL, NR_PRIO_UI, &s_task, NR_CORE_NET,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
@@ -654,6 +780,7 @@ void netupd_set_url(const char *url)
         nvs_close(h);
     }
     s_avail = 0;
+    s_usb_need = 0;
     s_reach = 0;
     netupd_check_now();
 }
@@ -695,14 +822,20 @@ void netupd_json(char *out, size_t n)
     static const char *const k_state[] = {"idle", "checking", "downloading", "done"};
     const esp_app_desc_t *run = esp_app_get_description();
     char url[320], err[180];
+    /* the waiting release first, then "installed over the web, bootloader is still old" */
+    const nu_notice_t *u = s_usb_need ? s_usb_new : s_usb_own;
+    char msg[720];
+    json_str(msg, sizeof(msg), u ? (g_kit.lang_en ? u->en : u->ru) : "");
     json_str(url, sizeof(url), s_url);
     json_str(err, sizeof(err), s_err);
     snprintf(out, n,
              "{\"url\":\"%s\",\"state\":\"%s\",\"pct\":%d,\"avail\":%s,\"reach\":%s,"
              "\"ver\":\"%s\",\"date\":\"%s\",\"time\":\"%s\","
              "\"cur_ver\":\"%.31s\",\"cur_date\":\"%.15s\",\"cur_time\":\"%.15s\",\"err\":\"%s\","
-             "\"big\":%s,\"relayout\":%s,\"flasher\":\"" NETUPD_FLASHER_URL "\"}",
+             "\"big\":%s,\"relayout\":%s,\"flasher\":\"" NETUPD_FLASHER_URL "\","
+             "\"usb\":\"%s\",\"usb_level\":%d,\"usb_msg\":\"%s\"}",
              url, k_state[s_state], s_pct, s_avail ? "true" : "false", s_reach ? "true" : "false",
              s_ver, s_date, s_time, run->version, run->date, run->time, err, s_big ? "true" : "false",
-             netupd_layout_old() ? "true" : "false");
+             netupd_layout_old() ? "true" : "false",
+             s_usb_need ? "new" : (u ? "own" : ""), u ? u->level : 0, msg);
 }

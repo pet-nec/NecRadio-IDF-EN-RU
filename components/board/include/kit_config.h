@@ -7,7 +7,7 @@
 #define NR_LANG_EN 0
 /* 1 = universal web-update image: pins, display, parts and language come from the NVS
  * copy saved by the last full flash, the values here are only a fallback (kit_cfg.h) */
-#define KIT_UNIVERSAL 1
+#define KIT_UNIVERSAL 0
 /* JC3248 header pins chosen in the flasher (defaults in board_jc3248.h) */
 #define ENC_A 5
 #define ENC_B 6
