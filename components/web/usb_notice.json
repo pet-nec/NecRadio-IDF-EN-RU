@@ -1,6 +1,6 @@
 {
-  "level": 0,
-  "version": "",
-  "ru": "",
-  "en": ""
+    "level":  1,
+    "version":  "2.8.14",
+    "ru":  "Для корректной работы новой версии радио нужно один раз прошить по USB-кабелю.",
+    "en":  "The new version needs one USB cable flash to work correctly."
 }
