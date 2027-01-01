@@ -17,3 +17,9 @@ void logo_cover_request(const char *url);
 void logo_cover_clear(void);
 const uint16_t *logo_cover_pixels(void);
 int logo_cover_side(void);
+/* Screensaver background: full-screen cover of the song that plays (TFT_W x TFT_H, RGB565,
+ * already darkened for the text). Call logo_art_track() every half second or so while the
+ * screensaver is on: a new song starts the search (the service's own cover, else iTunes,
+ * Deezer, the artist's photo). Empty strings = no song. NULL pixels = use the wallpaper. */
+void logo_art_track(const char *artist, const char *title);
+const uint16_t *logo_art_pixels(void);

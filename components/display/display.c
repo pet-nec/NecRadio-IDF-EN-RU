@@ -2065,6 +2065,10 @@ void display_refresh_vu(int left, int right, int playing, const char *track)
     }
 }
 
+static uint32_t s_perf_n;
+static uint32_t s_perf_ms;
+static uint32_t s_perf_max;
+
 void display_flush(void)
 {
     if (!s_spi || !s_fb) {
@@ -2074,6 +2078,7 @@ void display_flush(void)
         xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
     }
     s_flushing = 1;
+    TickType_t t0 = xTaskGetTickCount();
 #if defined(PANEL_SPI)
     display_spi_flush(s_spi, s_fb, s_w, s_h);
 #else
@@ -2093,10 +2098,25 @@ void display_flush(void)
     }
     cs_high();
 #endif
+    uint32_t took = (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - t0);
+    s_perf_n++;
+    s_perf_ms += took;
+    if (took > s_perf_max) {
+        s_perf_max = took;
+    }
     s_flushing = 0;
     if (s_mu) {
         xSemaphoreGiveRecursive(s_mu);
     }
+}
+
+void display_perf_log(void)
+{
+    if (s_perf_n) {
+        ESP_LOGI(TAG, "screen: %u frames, %u ms each, longest %u ms", (unsigned)s_perf_n,
+                 (unsigned)(s_perf_ms / s_perf_n), (unsigned)s_perf_max);
+    }
+    s_perf_n = s_perf_ms = s_perf_max = 0;
 }
 
 void display_flush_rect(int x, int y, int w, int h)
@@ -3932,17 +3952,30 @@ void display_draw_menu_icons(const char *const *labels, const signed char *icons
     }
 }
 
-void display_draw_saver_clock(const char *time, const char *weekday, const char *date)
+/* text of the clock page; over a cover with a black shadow, a cover can have any colour */
+static void saver_text(const uint16_t *bg, int x, int y, const char *s, int sc)
+{
+    if (bg) {
+        display_draw_utf8_ex(x + sc, y + sc, 0x0000, s, sc);
+    }
+    display_draw_utf8_ex(x, y, COL_ACCENT, s, sc);
+}
+
+void display_draw_saver_clock(const uint16_t *bg, const char *time, const char *weekday, const char *date)
 {
     if (s_mu) {
         xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
     }
-    display_fill_bg();
+    if (bg && s_fb) {
+        memcpy(s_fb, bg, (size_t)s_w * (size_t)s_h * sizeof(uint16_t));
+    } else {
+        display_fill_bg();
+    }
     int small = (TFT_W <= 320 || TFT_H <= 240);
     int sc = small ? 1 : 2;
     int foot = small ? (TFT_H - 8) : (TFT_H - 10);
     if (weekday && weekday[0]) {
-        display_draw_utf8_ex(8, foot, COL_ACCENT, weekday, sc);
+        saver_text(bg, 8, foot, weekday, sc);
     }
     if (time && time[0]) {
         /* full size where it fits; tiny panels (ST7735 160x128) scale it down so
@@ -3962,15 +3995,18 @@ void display_draw_saver_clock(const char *time, const char *weekday, const char 
         if (x < 2) {
             x = 2;
         }
-        if (pct == 100) {
-            display_draw_logisoso(x, UY(200), COL_ACCENT, time);
-        } else {
-            display_draw_logisoso_pct(x, UY(200), COL_ACCENT, time, pct);
+        for (int sh = bg ? 2 : 0; sh >= 0; sh -= 2) { /* shadow first, then the digits */
+            uint16_t col = sh ? 0x0000 : COL_ACCENT;
+            if (pct == 100) {
+                display_draw_logisoso(x + sh, UY(200) + sh, col, time);
+            } else {
+                display_draw_logisoso_pct(x + sh, UY(200) + sh, col, time, pct);
+            }
         }
     }
     if (date && date[0]) {
         int dw = display_utf8_width_ex(date, sc);
-        display_draw_utf8_ex(s_w - dw - 8, foot, COL_ACCENT, date, sc);
+        saver_text(bg, s_w - dw - 8, foot, date, sc);
     }
     display_flush();
     if (s_mu) {

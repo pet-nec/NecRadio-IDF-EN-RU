@@ -274,6 +274,9 @@ static int play_one(int idx, uint8_t **pcm, uint32_t *pcm_cap)
         dtype = kind_from_name(path);
     }
     player_note_media(usb_kind_name(dtype), -1);
+    if (dtype == ESP_AUDIO_SIMPLE_DEC_TYPE_FLAC) {
+        player_flac_fix_header(chunk, have);
+    }
     esp_audio_simple_dec_cfg_t cfg = {.dec_type = dtype};
     esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
     if (dtype == ESP_AUDIO_SIMPLE_DEC_TYPE_AAC) {

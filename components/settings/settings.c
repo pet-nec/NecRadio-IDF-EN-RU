@@ -60,6 +60,7 @@ void settings_load(void)
     s.screensaver = true;
     s.saver_clock_s = 60;
     s.saver_wx_s = 20;
+    s.saver_cover = true;
     s.scroll_wx = true;
     s.scroll_track = true;
     s.fm_vu = true;
@@ -133,6 +134,7 @@ void settings_load(void)
         s.screensaver = nvs_bool(nvs, "saver", true);
         s.saver_clock_s = nvs_i(nvs, "svClk", 60);
         s.saver_wx_s = nvs_i(nvs, "svWx", 20);
+        s.saver_cover = nvs_bool(nvs, "svCov", true);
         if (s.saver_clock_s < 5 || s.saver_clock_s > 3600) {
             s.saver_clock_s = 60;
         }
@@ -253,6 +255,7 @@ void settings_save(void)
     nvs_set_u8(nvs, "saver", s.screensaver);
     nvs_set_i32(nvs, "svClk", s.saver_clock_s);
     nvs_set_i32(nvs, "svWx", s.saver_wx_s);
+    nvs_set_u8(nvs, "svCov", s.saver_cover);
     nvs_set_u8(nvs, "scrWx", s.scroll_wx);
     nvs_set_u8(nvs, "scrTrack", s.scroll_track);
     nvs_set_u8(nvs, "fmVu", s.fm_vu);

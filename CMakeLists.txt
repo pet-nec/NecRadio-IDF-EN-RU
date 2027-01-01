@@ -12,6 +12,14 @@ else()
     set(PROJECT_VER "2.8.14")
 endif()
 project(NecRadio)
+# The project is built for debugging (-Og). These parts run on the core that also receives
+# the stream: decryption (AES is done in software), JPEG covers and the screen. A 1.8 Mbit/s
+# FLAC over HTTPS left too little time for the screen, so only they get -O2.
+target_compile_options(mbedcrypto PRIVATE -O2)
+foreach(_nr_fast display logo)
+    idf_component_get_property(_nr_lib ${_nr_fast} COMPONENT_LIB)
+    target_compile_options(${_nr_lib} PRIVATE -O2)
+endforeach()
 spiffs_create_partition_image(spiffs fs FLASH_IN_PROJECT)
 # Hourly chimes (chime/<lang>/mayak-HH-00.mp3, made by tools/make_chime.ps1) as a read-only
 # FAT image for the "storage" partition. A file on the SD card or USB stick still wins.

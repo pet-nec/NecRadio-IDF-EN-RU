@@ -36,6 +36,6 @@
 #define HW_BTN3_ACT UI_RC_NEXT
 
 /* 1 = USB connector is a host for a flash drive (PC port gone: flash with BOOT+RST) */
-#define USB_HOST_ENABLED 1
+#define USB_HOST_ENABLED 0
 #define IR_ENABLED
 #define IR_PIN 44

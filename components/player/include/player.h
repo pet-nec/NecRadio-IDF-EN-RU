@@ -111,6 +111,8 @@ void player_codecs_register(void);
  * Converts in place except 8-bit (uses *scratch). Returns frames, 0 = nothing to play. */
 int player_pcm_to16(uint8_t *buf, uint32_t decoded, uint8_t ch, uint8_t bps, int16_t **out, uint8_t *out_ch,
                     int16_t **scratch, uint32_t *scratch_cap);
+/* FLAC without a frame size limit in its header: fill it in, or the parser drops big frames. */
+void player_flac_fix_header(uint8_t *p, size_t n);
 void player_station_moved(int from, int to);  /* list reordered in Manage */
 void player_station_edited(int idx);          /* name/URL changed in Manage */
 void player_boot_preselect(bool autoplay, play_source_t autoplay_src, int autoplay_station,

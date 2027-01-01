@@ -1595,6 +1595,54 @@ static void draw_menu(void)
     display_set_nav_focus(0);
 }
 
+/* "Artist - Title" from a file name; a track number in front ("01. ", "01 - ") is dropped */
+static void split_name(const char *s, char *artist, char *title, size_t n)
+{
+    size_t d = strspn(s, "0123456789");
+    size_t g = d ? strspn(s + d, " .-_") : 0;
+    if (d && d <= 3 && g && strpbrk(s + d, ".-_") && strpbrk(s + d, ".-_") < s + d + g) {
+        s += d + g;
+    }
+    const char *sep = strstr(s, " - ");
+    if (!sep) {
+        return;
+    }
+    size_t len = (size_t)(sep - s);
+    strlcpy(artist, s, len + 1 < n ? len + 1 : n);
+    strlcpy(title, sep + 3, n);
+    char *dot = strrchr(title, '.');
+    if (dot && dot != title && strlen(dot) <= 5 && !strchr(dot, ' ')) {
+        *dot = 0;  /* .mp3, .flac */
+    }
+}
+
+/* tell the cover search which song plays (from 15 s before the screensaver starts) */
+static void saver_art_tick(void)
+{
+    static TickType_t last;
+    TickType_t now = xTaskGetTickCount();
+    if (last && now - last < pdMS_TO_TICKS(200)) {
+        return;
+    }
+    last = now;
+    char artist[96] = {0};
+    char title[96] = {0};
+    play_source_t src = player_source();
+    if (!settings_get()->saver_cover || src == SRC_FM) {
+        /* no song */
+    } else if (src == SRC_BT) {
+        strlcpy(artist, bt_artist(), sizeof(artist));
+        strlcpy(title, bt_title(), sizeof(title));
+    } else if (player_is_playing() || player_is_paused()) {
+        strlcpy(artist, player_artist(), sizeof(artist));
+        strlcpy(title, player_title(), sizeof(title));
+        if (src == SRC_SD && (!artist[0] || !title[0])) {
+            split_name(sd_file_title(sd_playing_index()), artist, title, sizeof(title));
+        }
+    }
+    logo_art_track(artist, title);
+}
+
 static void draw_saver(void)
 {
     TickType_t now = xTaskGetTickCount();
@@ -1618,7 +1666,7 @@ static void draw_saver(void)
         clock_format_time(tbuf, sizeof(tbuf));
         clock_format_weekday(wday, sizeof(wday));
         clock_format_date(date, sizeof(date));
-        display_draw_saver_clock(tbuf, wday, date);
+        display_draw_saver_clock(settings_get()->saver_cover ? logo_art_pixels() : NULL, tbuf, wday, date);
     }
 }
 
@@ -4471,6 +4519,17 @@ static void ui_task(void *arg)
             s_saver_at = xTaskGetTickCount();
             s_need_draw = 1;
         }
+        if (s_saver || (s_saver_enabled && !s_setup_ap &&
+                        xTaskGetTickCount() - s_last_action >= pdMS_TO_TICKS(45000))) {
+            saver_art_tick();
+        }
+        {
+            static TickType_t perf_at;
+            if (xTaskGetTickCount() - perf_at >= pdMS_TO_TICKS(60000)) {
+                perf_at = xTaskGetTickCount();
+                display_perf_log();
+            }
+        }
         int sec = clock_second();
         /* the clocks' own redraw tick: every second, or once a minute with seconds off */
         int ctick = clock_show_seconds() ? sec : clock_minute_of_day();
@@ -4508,7 +4567,9 @@ static void ui_task(void *arg)
             char track[160];
             main_track(track, sizeof(track));
             static char last_tk[160];
-            int due = last_vu == 0 || now - last_vu >= pdMS_TO_TICKS(100);
+            /* 10 frames/s; down to 5 when a heavy stream leaves too little CPU for a frame */
+            static TickType_t vu_period = pdMS_TO_TICKS(100);
+            int due = last_vu == 0 || now - last_vu >= vu_period;
             if (due && fm_vu_off) {
                 /* FM VU off: the full-frame flush every 100 ms (QSPI 32 MHz, 3rd
                  * harmonic 96 MHz) is heard as noise in FM; redraw only when the
@@ -4522,6 +4583,12 @@ static void ui_task(void *arg)
                 int vr = 0;
                 player_vu_take(&vl, &vr);
                 display_refresh_vu(vl, vr, player_is_playing(), track);
+                vu_period = (xTaskGetTickCount() - now) * 2;
+                if (vu_period < pdMS_TO_TICKS(100)) {
+                    vu_period = pdMS_TO_TICKS(100);
+                } else if (vu_period > pdMS_TO_TICKS(200)) {
+                    vu_period = pdMS_TO_TICKS(200);
+                }
             }
         }
         static TickType_t last_draw_at;

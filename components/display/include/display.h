@@ -139,6 +139,8 @@ int display_logisoso_ascent(void);
 int display_logisoso42_width(const char *s);
 int display_logisoso42_height(void);
 void display_flush(void);
+/* log how long the full frames took since the last call (flush + waiting for the CPU) */
+void display_perf_log(void);
 int display_is_flushing(void);
 int display_bus_try(void);
 void display_bus_give(void);
@@ -386,7 +388,8 @@ typedef enum {
 void display_draw_menu_icons(const char *const *labels, const signed char *icons, int count, int selected,
                              int lit);
 void display_menu_cell(int index, int count, int *x, int *y, int *w, int *h);
-void display_draw_saver_clock(const char *time, const char *weekday, const char *date);
+/* bg: full-screen picture (song cover), NULL = wallpaper */
+void display_draw_saver_clock(const uint16_t *bg, const char *time, const char *weekday, const char *date);
 void display_refresh_time(const char *time, const char *date, const char *weekday,
                           const char *ip, int show_buffer, int buffer_percent, const char *media);
 void display_refresh_track(const char *track);

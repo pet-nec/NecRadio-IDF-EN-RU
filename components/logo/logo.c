@@ -3,6 +3,8 @@
 
 #include "app_cores.h"
 #include "app_features.h"
+#include "art_search.h"
+#include "cJSON.h"
 #include "display.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -19,6 +21,7 @@
 #include "freertos/task.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,6 +47,21 @@ static volatile bool s_cover_need;
 EXT_RAM_BSS_ATTR static char s_cover_url[256];
 EXT_RAM_BSS_ATTR static char s_cover_loaded[256];
 static volatile uint32_t s_cover_gen;
+
+/* Screensaver cover (logo_art_*): two full-screen buffers, one shown, one being drawn */
+#define ART_SETTLE_MS 400   /* artist and title are set one after the other, jingles are short */
+#define ART_TRIES     3      /* only when the network fails; "not found" is final */
+static uint16_t *s_art_buf[2];
+static int s_art_back;                       /* index of the one not shown */
+static const uint16_t *volatile s_art_shown; /* NULL = wallpaper */
+EXT_RAM_BSS_ATTR static char s_art_artist[96];
+EXT_RAM_BSS_ATTR static char s_art_title[96];
+EXT_RAM_BSS_ATTR static char s_art_hint[256]; /* cover link of the music service, big size */
+static volatile uint32_t s_art_gen;
+static volatile bool s_art_need;
+static int s_art_fail;
+static volatile TickType_t s_art_at; /* not before this moment */
+static volatile TickType_t s_art_t0; /* when the song changed (for the log) */
 static int s_cover_fail;
 static TickType_t s_cover_retry_at;
 
@@ -51,6 +69,7 @@ static TickType_t s_cover_retry_at;
 static int s_tw;
 static int s_th;
 static uint16_t *s_tgt;
+static bool s_fill; /* picture covers the whole target (edges cut) instead of fitting inside */
 
 static void target_logo(void)
 {
@@ -160,7 +179,7 @@ static void logo_fit(uint32_t sw, uint32_t sh, int *ox, int *oy, int *dw, int *d
         *dh = s_th;
         return;
     }
-    if (sw * (uint32_t)s_th > sh * (uint32_t)s_tw) {
+    if ((sw * (uint32_t)s_th > sh * (uint32_t)s_tw) != s_fill) {
         *dw = s_tw;
         *dh = (int)((sh * (uint32_t)s_tw) / sw);
         if (*dh < 1) {
@@ -847,16 +866,16 @@ static esp_err_t http_ev(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-static bool fetch_logo(const char *url)
+/* GET into a new PSRAM buffer (LOGO_CAP, zero-terminated; free() it). Returns the HTTP code,
+ * 0 = no connection or the transfer broke. */
+static int http_fetch(const char *url, uint8_t **out, int *out_n, int *out_clen)
 {
-    s_skip = false;
-    if (strlen(url) < 8) {
-        return false;
-    }
-    ESP_LOGI(TAG, "GET %s", url);
+    *out = NULL;
+    *out_n = 0;
+    *out_clen = 0;
     uint8_t *buf = heap_caps_malloc(LOGO_CAP + 8, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) {
-        return false;
+        return 0;
     }
     acc_t acc = {.buf = buf, .cap = LOGO_CAP, .n = 0};
     bool tls = strncmp(url, "https://", 8) == 0;
@@ -864,6 +883,7 @@ static bool fetch_logo(const char *url)
         .url = url,
         .timeout_ms = 8000,
         .buffer_size = 2048,
+        .buffer_size_tx = strlen(url) > 300 ? 1536 : 512, /* a search for a Cyrillic title is long */
         .user_agent = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 NecRadio/" FW_VERSION,
         .event_handler = http_ev,
         .user_data = &acc,
@@ -877,20 +897,36 @@ static bool fetch_logo(const char *url)
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) {
         free(buf);
-        return false;
+        return 0;
     }
     esp_http_client_set_header(c, "Accept", "image/png,image/gif,image/jpeg,*/*;q=0.8");
     esp_http_client_set_header(c, "Accept-Encoding", "identity");
     esp_err_t err = esp_http_client_perform(c);
     int code = esp_http_client_get_status_code(c);
-    int n = acc.n;
-    int clen = (int)esp_http_client_get_content_length(c);
+    *out_clen = (int)esp_http_client_get_content_length(c);
     esp_http_client_cleanup(c);
+    buf[acc.n] = 0;
+    *out = buf;
+    *out_n = acc.n;
+    return err == ESP_OK ? code : 0;
+}
+
+static bool fetch_logo(const char *url)
+{
+    s_skip = false;
+    if (strlen(url) < 8) {
+        return false;
+    }
+    ESP_LOGI(TAG, "GET %s", url);
+    uint8_t *buf;
+    int n;
+    int clen;
+    int code = http_fetch(url, &buf, &n, &clen);
     bool ok = false;
     if (clen > LOGO_CAP) {
         ESP_LOGW(TAG, "skip Content-Length %d", clen);
         s_skip = true;
-    } else if (err == ESP_OK && code == 200 && n > 32) {
+    } else if (code == 200 && n > 32) {
         ok = decode_image(buf, n);
     }
     ESP_LOGI(TAG, "fetch code=%d bytes=%d ok=%d int=%u min=%u", code, n, ok ? 1 : 0,
@@ -1047,16 +1083,18 @@ static bool cover_step(void)
 }
 
 /* Music Assistant image proxy: ask for a small JPEG. Yandex avatars: 200x200 instead of
- * 1000x1000 (~200 KB). */
-static void cover_url_small(const char *in, char *out, size_t n)
+ * 1000x1000 (~200 KB). side = 200, or 400 for the screensaver. */
+static void cover_url_sized(const char *in, char *out, size_t n, int side)
 {
+    char px[16];
+    snprintf(px, sizeof(px), "%dx%d", side, side);
     strlcpy(out, in, n);
     char *pp = strstr(out, "%%");
     if (pp) {
         char tail[256];
         strlcpy(tail, pp + 2, sizeof(tail));
         *pp = 0;
-        strlcat(out, "200x200", n);
+        strlcat(out, px, n);
         strlcat(out, tail, n);
         return;
     }
@@ -1064,7 +1102,8 @@ static void cover_url_small(const char *in, char *out, size_t n)
         char *slash = strrchr(out, '/');
         if (slash && strchr(slash, 'x') && slash[1] >= '0' && slash[1] <= '9') {
             *slash = 0;
-            strlcat(out, "/200x200", n);
+            strlcat(out, "/", n);
+            strlcat(out, px, n);
         }
         return;
     }
@@ -1074,7 +1113,18 @@ static void cover_url_small(const char *in, char *out, size_t n)
         if (q) {
             *q = 0;
         }
-        strlcat(out, "?size=200&fmt=jpeg", n);
+        char qs[40];
+        snprintf(qs, sizeof(qs), "?size=%d&fmt=jpeg", side);
+        strlcat(out, qs, n);
+        return;
+    }
+    if (side > 200) { /* the lists of Audius and Jamendo give links to small pictures */
+        char *sz = strstr(out, "150x150");
+        if (sz) {
+            memcpy(sz, "480x480", 7);
+        } else if ((sz = strstr(out, "width=200")) != NULL) {
+            memcpy(sz, "width=500", 9);
+        }
     }
 }
 
@@ -1096,7 +1146,12 @@ void logo_cover_request(const char *url)
     if (!url_is_http(raw)) {
         return;
     }
-    cover_url_small(raw, u, sizeof(u));
+    char big[256];
+    cover_url_sized(raw, big, sizeof(big), 400);
+    portENTER_CRITICAL(&s_req_mux);
+    strlcpy(s_art_hint, big, sizeof(s_art_hint));
+    portEXIT_CRITICAL(&s_req_mux);
+    cover_url_sized(raw, u, sizeof(u), 200);
     if ((s_cover_ready && strcmp(s_cover_loaded, u) == 0) || (s_cover_need && strcmp(s_cover_url, u) == 0)) {
         return;
     }
@@ -1113,6 +1168,7 @@ void logo_cover_clear(void)
 {
     portENTER_CRITICAL(&s_req_mux);
     s_cover_gen++;
+    s_art_hint[0] = 0;
     portEXIT_CRITICAL(&s_req_mux);
     s_cover_need = false;
     s_cover_ready = false;
@@ -1130,11 +1186,206 @@ int logo_cover_side(void)
     return COVER_SIDE > COVER_SIDE_MAX ? COVER_SIDE_MAX : COVER_SIDE;
 }
 
+/* Darken, so the clock stays readable on a white cover; more at the bottom (date line). */
+static void art_dim(uint16_t *p)
+{
+    int band = TFT_H * 3 / 4;
+    for (int y = 0; y < TFT_H; y++) {
+        uint32_t k = 20; /* of 32 */
+        if (y > band) {
+            k -= (uint32_t)(10 * (y - band) / (TFT_H - band));
+        }
+        for (int x = 0; x < TFT_W; x++, p++) {
+            uint32_t c = *p;
+            uint32_t r = ((c >> 11) * k) >> 5;
+            uint32_t g = (((c >> 5) & 63) * k) >> 5;
+            uint32_t b = ((c & 31) * k) >> 5;
+            *p = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+}
+
+enum { ART_NONE, ART_OK, ART_NET };
+
+/* picture link -> back buffer */
+static int art_picture(const char *url)
+{
+    s_tw = TFT_W;
+    s_th = TFT_H;
+    s_tgt = s_art_buf[s_art_back];
+    s_fill = true;
+    vTaskPrioritySet(NULL, NR_PRIO_NET);
+    bool ok = fetch_logo(url);
+    vTaskPrioritySet(NULL, NR_PRIO_UI);
+    s_fill = false;
+    target_logo();
+    return ok ? ART_OK : ART_NONE;
+}
+
+/* src: 0 iTunes, 1 Deezer, 2 the artist's photo on Deezer */
+static int art_lookup(int src, const char *artist, const char *title, uint32_t gen)
+{
+    const size_t un = 1100;
+    char *url = heap_caps_malloc(un, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!url) {
+        return ART_NONE;
+    }
+    int side = TFT_W > TFT_H ? TFT_W : TFT_H;
+    if (src == 0) {
+        strlcpy(url, "https://itunes.apple.com/search?media=music&entity=song&limit=5", un);
+        if (art_has_cyrillic(artist) || art_has_cyrillic(title)) {
+            strlcat(url, "&country=RU", un); /* the US shop writes "Kino", "Zemfira" */
+        }
+        strlcat(url, "&term=", un);
+    } else {
+        strlcpy(url, src == 1 ? "https://api.deezer.com/search?limit=5&q="
+                              : "https://api.deezer.com/search/artist?limit=5&q=", un);
+    }
+    art_url_add(url, un, artist);
+    if (src < 2) {
+        char t[96];
+        art_clean_title(title, t, sizeof(t));
+        art_url_add(url, un, " ");
+        art_url_add(url, un, t);
+    }
+    uint8_t *json;
+    int n;
+    int clen;
+    /* At the UI priority the TLS handshake shared the core with the weather clip and the
+     * screen: under a 1.7 Mbit/s FLAC stream it took 17..22 s and the server hung up. */
+    vTaskPrioritySet(NULL, NR_PRIO_NET);
+    int code = http_fetch(url, &json, &n, &clen);
+    vTaskPrioritySet(NULL, NR_PRIO_UI);
+    char pic[256];
+    bool found = false;
+    if (code == 200 && n > 2) {
+        const char *j = (const char *)json;
+        found = src == 0   ? art_pick_itunes(j, artist, title, side, pic, sizeof(pic))
+                : src == 1 ? art_pick_deezer(j, artist, title, side, pic, sizeof(pic))
+                           : art_pick_deezer_artist(j, artist, side, pic, sizeof(pic));
+    }
+    free(json);
+    free(url);
+    ESP_LOGI(TAG, "art %s: code=%d %s", src == 0 ? "iTunes" : src == 1 ? "Deezer" : "artist photo", code,
+             found ? "found" : "no match");
+    if (!found) {
+        return code == 0 || code == 429 || code >= 500 ? ART_NET : ART_NONE;
+    }
+    return gen == s_art_gen ? art_picture(pic) : ART_NONE; /* not for a song that is over */
+}
+
+/* one cover search for the screensaver; true = something was done */
+static bool art_step(void)
+{
+    if (!s_art_need || (int32_t)(xTaskGetTickCount() - s_art_at) < 0 || !wifi_sta_ready()) {
+        return false;
+    }
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 14000 ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 4096) {
+        return false;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!s_art_buf[i]) {
+            s_art_buf[i] = heap_caps_malloc((size_t)TFT_W * TFT_H * sizeof(uint16_t),
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
+        if (!s_art_buf[i]) {
+            ESP_LOGW(TAG, "art: no PSRAM");
+            s_art_need = false;
+            return true;
+        }
+    }
+    char raw[96];
+    char artist[96];
+    char title[96];
+    char hint[256];
+    portENTER_CRITICAL(&s_req_mux);
+    strlcpy(raw, s_art_artist, sizeof(raw));
+    strlcpy(title, s_art_title, sizeof(title));
+    strlcpy(hint, s_art_hint, sizeof(hint));
+    uint32_t gen = s_art_gen;
+    portEXIT_CRITICAL(&s_req_mux);
+    art_fix_artist(raw, artist, sizeof(artist));
+    play_source_t src = player_source();
+    bool svc = src == SRC_YANDEX || src == SRC_AUDIUS || src == SRC_JAMENDO;
+
+    int res = svc && hint[0] ? art_picture(hint) : ART_NONE;
+    bool net = false;
+    for (int i = 0; i < 3 && res != ART_OK && artist[0] && gen == s_art_gen; i++) {
+        res = art_lookup(i, artist, title, gen);
+        net |= res == ART_NET;
+    }
+    if (gen != s_art_gen) {
+        return true; /* another song already */
+    }
+    if (res == ART_OK) {
+        art_dim(s_art_buf[s_art_back]);
+        s_art_shown = s_art_buf[s_art_back];
+        s_art_back ^= 1;
+        ESP_LOGI(TAG, "art: shown %u ms after the song change",
+                 (unsigned)pdTICKS_TO_MS(xTaskGetTickCount() - s_art_t0));
+    } else if (net && ++s_art_fail < ART_TRIES) {
+        s_art_at = xTaskGetTickCount() + pdMS_TO_TICKS(5000 * s_art_fail);
+        return true;
+    } else {
+        s_art_shown = NULL;
+    }
+    s_art_need = false;
+    if (s_redraw) {
+        s_redraw();
+    }
+    return true;
+}
+
+void logo_art_track(const char *artist, const char *title)
+{
+    static TickType_t last_call;
+    TickType_t now = xTaskGetTickCount();
+    bool resumed = now - last_call > pdMS_TO_TICKS(3000); /* the screensaver has just started */
+    last_call = now;
+    artist = artist ? artist : "";
+    title = title ? title : "";
+    char a[sizeof(s_art_artist)];
+    char t[sizeof(s_art_title)];
+    strlcpy(a, artist, sizeof(a));
+    strlcpy(t, title, sizeof(t));
+    if (strcmp(a, s_art_artist) == 0 && strcmp(t, s_art_title) == 0) {
+        return;
+    }
+    portENTER_CRITICAL(&s_req_mux);
+    strlcpy(s_art_artist, a, sizeof(s_art_artist));
+    strlcpy(s_art_title, t, sizeof(s_art_title));
+    s_art_gen++;
+    portEXIT_CRITICAL(&s_req_mux);
+    s_art_fail = 0;
+    s_art_t0 = now;
+    s_art_at = now + pdMS_TO_TICKS(ART_SETTLE_MS);
+    s_art_need = t[0] != 0;
+    if (resumed || !t[0]) {
+        /* otherwise the old cover stays until the new one is ready */
+        bool had = s_art_shown != NULL;
+        s_art_shown = NULL;
+        if (had && s_redraw) {
+            s_redraw();
+        }
+    }
+}
+
+const uint16_t *logo_art_pixels(void)
+{
+    return s_art_shown;
+}
+
+static void *art_json_malloc(size_t n)
+{
+    return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
 static void logo_task(void *arg)
 {
     (void)arg;
     while (1) {
-        if (!s_busy && cover_step()) {
+        if (!s_busy && (cover_step() || art_step())) {
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
         }
@@ -1234,6 +1485,9 @@ static void logo_task(void *arg)
 
 esp_err_t logo_start(void)
 {
+    /* the search answers are ~10 KB of small strings: not in internal RAM */
+    cJSON_Hooks hooks = {.malloc_fn = art_json_malloc, .free_fn = free};
+    cJSON_InitHooks(&hooks);
     player_set_stream_url_cb(logo_request_url);
     target_logo();
     clear_pix();

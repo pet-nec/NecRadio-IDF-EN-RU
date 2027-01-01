@@ -22,6 +22,7 @@ typedef struct {
     bool screensaver;
     int saver_clock_s;  /* screensaver: seconds of the clock page */
     int saver_wx_s;     /* seconds of the weather page, 0 = never */
+    bool saver_cover;   /* song cover from the internet behind the clock (NVS "svCov") */
     bool scroll_wx;
     bool scroll_track;
     bool fm_vu;        /* VU meter while FM plays (off = no 10 Hz redraw, less FM noise) */

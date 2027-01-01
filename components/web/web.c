@@ -1564,7 +1564,7 @@ static esp_err_t handle_settings(httpd_req_t *req)
              "{\"autoplay\":%s,\"autoplayStation\":%d,\"autoplaySrc\":%d,\"autoplayUrl\":\"%s\","
              "\"bootHello\":%s,\"hourChime\":%s,\"i2sExtAvail\":%s,\"i2sExt\":%s,"
              "\"touchUi\":%s,\"touchRot\":%d,\"dispRot180\":%s,\"touchMx\":%s,\"encSwap\":%s,"
-             "\"screensaver\":%s,\"saverClock\":%d,\"saverWx\":%d,\"scrollWx\":%s,\"scrollTrack\":%s,\"fmVu\":%s,"
+             "\"screensaver\":%s,\"saverClock\":%d,\"saverWx\":%d,\"saverCover\":%s,\"scrollWx\":%s,\"scrollTrack\":%s,\"fmVu\":%s,"
              "\"brightness\":%d,\"bass\":%d,\"mid\":%d,\"treble\":%d,\"loudness\":%s,"
              "\"agc\":%s,\"bal\":%d,\"soft\":%s,\"sdMode\":%d,\"fw\":\"%s\"}",
              s->autoplay ? "true" : "false", s->autoplay_st, s->autoplay_src, url_esc,
@@ -1573,7 +1573,7 @@ static esp_err_t handle_settings(httpd_req_t *req)
              (int)(s->touch_rot & 3), s->disp_rot180 ? "true" : "false",
              s->touch_mx ? "true" : "false", s->enc_swap ? "true" : "false",
              s->screensaver ? "true" : "false", s->saver_clock_s, s->saver_wx_s,
-             s->scroll_wx ? "true" : "false",
+             s->saver_cover ? "true" : "false", s->scroll_wx ? "true" : "false",
              s->scroll_track ? "true" : "false", s->fm_vu ? "true" : "false", s->brightness, s->bass, s->mid, s->treble,
              s->loudness ? "true" : "false", s->agc ? "true" : "false", s->balance,
              s->soft_start ? "true" : "false", s->sd_mode, FW_VERSION);
@@ -1659,6 +1659,9 @@ static esp_err_t handle_savesettings(httpd_req_t *req)
     }
     if (query_get(req, "saverWx", tmp, sizeof(tmp))) {
         s->saver_wx_s = clampi(atoi(tmp), 0, 600);
+    }
+    if (query_get(req, "saverCover", tmp, sizeof(tmp))) {
+        s->saver_cover = atoi(tmp) == 1;
     }
     if (query_get(req, "screensaver", tmp, sizeof(tmp))) {
         s->screensaver = atoi(tmp) == 1;

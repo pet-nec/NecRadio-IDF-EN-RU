@@ -54,6 +54,10 @@ static int s_icy_eagain;  /* 80 = icy_run read loop gave up (stall) */
 #define ICY_UA       "WinampMPEG/5.14"
 #define SEG_CAP      (192 * 1024)
 #define CHUNK_CAP    (64 * 1024)
+#define BR_MAX_BPS   6000000 /* highest believable stream bitrate: FLAC 48/16 is already > 1.5 Mbit/s */
+/* FLAC start cushion: 4 s at 1.4 Mbit/s. The real bitrate is not known yet at that moment
+ * (icy-br lies), so it is a fixed size. */
+#define FLAC_START_BYTES (700 * 1000)
 #define PLAYLIST_CAP (24 * 1024)
 #define MAX_SEGS     16
 static volatile int s_vol_q15 = 22938; /* ~70% until NVS load */
@@ -998,6 +1002,9 @@ static void meta_set_track(const char *text)
         *sep = 0;
         meta_set_parts(tmp, sep + 3);
     } else {
+        if (s_src == SRC_STREAM) {
+            s_artist[0] = 0; /* not the artist of the previous song */
+        }
         meta_set_parts(NULL, tmp);
     }
 }
@@ -1215,6 +1222,113 @@ static size_t ogg_find_bos(const uint8_t *p, size_t n, size_t from)
     return n;
 }
 
+/* The library's FLAC parser takes the frame size limit from STREAMINFO. Live encoders leave
+ * that field 0 ("unknown"), and then it assumes 20480 bytes and throws away every bigger
+ * frame ("Not found frame in max frame size 20480" in the log). 48 kHz / 24-bit stereo with
+ * 4096-sample blocks reaches ~24.6 KB: each lost frame is an 85 ms gap. So write the real
+ * worst case (uncompressed block) into the empty field. The decoder itself ignores it.
+ * p = start of the native stream ("fLaC"). */
+#define FLAC_LIB_MAX_FRAME 20480u
+void player_flac_fix_header(uint8_t *p, size_t n)
+{
+    if (!p || n < 26 || memcmp(p, "fLaC", 4) != 0 || (p[4] & 0x7f) != 0) {
+        return;
+    }
+    if (p[15] || p[16] || p[17]) {
+        return; /* the encoder gave the real maximum */
+    }
+    uint32_t block = ((uint32_t)p[10] << 8) | p[11];
+    uint32_t ch = ((p[20] >> 1) & 7u) + 1u;
+    uint32_t bits = (((p[20] & 1u) << 4) | (p[21] >> 4)) + 1u;
+    /* bits + 1: the side channel of a stereo pair is one bit wider; 64: headers and CRC */
+    uint32_t worst = block * ch * (bits + 1u) / 8u + 64u;
+    if (worst <= FLAC_LIB_MAX_FRAME) {
+        return;
+    }
+    if (worst > 512u * 1024u) {
+        worst = 512u * 1024u;
+    }
+    p[15] = (uint8_t)(worst >> 16);
+    p[16] = (uint8_t)(worst >> 8);
+    p[17] = (uint8_t)worst;
+    ESP_LOGI(TAG, "FLAC %u bit, block %u: frame limit set to %u bytes", (unsigned)bits, (unsigned)block,
+             (unsigned)worst);
+}
+
+/* Artist and title from the Vorbis comment of a FLAC header. Stations such as GGRN send no
+ * ICY titles at all, only this block at the start of every (chained) track. */
+static volatile bool s_icy_titles; /* this connection sends ICY titles: they win */
+static void flac_read_tags(const uint8_t *p, size_t n)
+{
+    if (s_chime || (s_src != SRC_SD && (s_src != SRC_STREAM || s_icy_titles)) || n < 8 || memcmp(p, "fLaC", 4)) {
+        return;
+    }
+    size_t i = 4;
+    bool last = false;
+    while (!last && i + 4 <= n) {
+        int type = p[i] & 0x7f;
+        last = (p[i] & 0x80) != 0;
+        size_t len = ((size_t)p[i + 1] << 16) | ((size_t)p[i + 2] << 8) | p[i + 3];
+        i += 4;
+        if (len > n - i) {
+            return;
+        }
+        if (type != 4) {
+            i += len;
+            continue;
+        }
+        const uint8_t *q = p + i;
+        const uint8_t *end = q + len;
+        char artist[96] = {0};
+        char title[96] = {0};
+        uint32_t skip = 1; /* the vendor string comes first, then the number of comments */
+        uint32_t cnt = 1;
+        while (cnt && end - q >= 4) {
+            uint32_t l = q[0] | ((uint32_t)q[1] << 8) | ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
+            q += 4;
+            if (l > (size_t)(end - q)) {
+                break;
+            }
+            if (skip) {
+                skip = 0;
+                q += l;
+                if (end - q < 4) {
+                    break;
+                }
+                cnt = q[0] | ((uint32_t)q[1] << 8) | ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
+                q += 4;
+                continue;
+            }
+            char *dst = NULL;
+            size_t key = 0;
+            if (l > 7 && !strncasecmp((const char *)q, "artist=", 7)) {
+                dst = artist;
+                key = 7;
+            } else if (l > 6 && !strncasecmp((const char *)q, "title=", 6)) {
+                dst = title;
+                key = 6;
+            }
+            if (dst && !dst[0]) {
+                size_t m = l - key < 95 ? l - key : 95;
+                memcpy(dst, q + key, m);
+                while (l - key > 95 && m && (q[key + m] & 0xC0) == 0x80) {
+                    m--; /* do not cut a UTF-8 character */
+                }
+                dst[m] = 0;
+            }
+            q += l;
+            cnt--;
+        }
+        if (title[0]) {
+            if (!artist[0]) {
+                s_artist[0] = 0;
+            }
+            meta_set_parts(artist, title);
+        }
+        return;
+    }
+}
+
 /* Unwrap Ogg pages into a native FLAC byte stream.
  * *restart = 1: a new chained stream begins in s_ogg_rest — the caller must reset the
  * decoder and call again with no new data. */
@@ -1301,6 +1415,8 @@ static int ogg_flac_take(const uint8_t *src, size_t n, uint8_t **out, size_t *ou
         }
         memmove(pay, pay + k, po - k);
         po -= k;
+        player_flac_fix_header(pay, po);
+        flac_read_tags(pay, po);
         s_ogg_want_flac = 0;
     }
     if (!po) {
@@ -1462,43 +1578,70 @@ static esp_err_t i2s_open(uint32_t rate, uint8_t ch)
     return e;
 }
 
-/* VU: per-channel sum of squares + frame count since the last take, so the meter shows
- * RMS over the UI refresh window (~100 ms). A sample peak, as before, sits near full
- * scale all the time on loud radio masters and does not follow the music.
+/* VU: RMS of what the speaker plays now. The decoder hands over whole blocks (a FLAC block
+ * is 85 ms) and the I2S DMA holds another 0.2 s, so "everything written since the last look"
+ * ran ahead of the sound, and a look between two blocks found nothing: the meter fell to
+ * zero. The sound is cut into 10 ms slices, each with the moment it will be heard.
  * Writers hold the output lock, the UI task takes: a short spinlock between them. */
+#define VU_SLICES 128
+#define VU_DMA_FRAMES (24 * 384) /* same as chan.dma_desc_num * dma_frame_num in i2s_open */
+typedef struct {
+    uint64_t sq[2];
+    uint32_t n;
+    uint32_t at; /* us, when it starts to play */
+} vu_slice_t;
 static portMUX_TYPE s_vu_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint64_t s_vu_sq[2];
-static uint32_t s_vu_n;
+EXT_RAM_BSS_ATTR static vu_slice_t s_vu_ring[VU_SLICES];
+static uint32_t s_vu_w;       /* slices written since power-on */
+static uint32_t s_vu_r;       /* slices already shown */
+static uint32_t s_vu_end_us;  /* when the last slice ends, us; wraps, only differences count */
+
+static uint32_t vu_now_us(void)
+{
+    return (uint32_t)((uint64_t)xTaskGetTickCount() * portTICK_PERIOD_MS * 1000u);
+}
 
 static void vu_note(const int16_t *pcm, int frames, int ch)
 {
-    uint64_t sl = 0;
-    uint64_t sr = 0;
-    if (ch >= 2) {
-        for (int i = 0; i < frames; i++) {
-            int32_t l = pcm[2 * i];
-            int32_t r = pcm[2 * i + 1];
-            sl += (uint32_t)(l * l);
-            sr += (uint32_t)(r * r);
-        }
-    } else {
-        for (int i = 0; i < frames; i++) {
-            int32_t v = pcm[i];
-            sl += (uint32_t)(v * v);
-        }
-        sr = sl;
+    uint32_t rate = s_i2s_rate >= 8000 ? s_i2s_rate : 44100;
+    int step = (int)(rate / 100);
+    uint32_t now = vu_now_us();
+    int32_t lead = (int32_t)(s_vu_end_us - now);
+    int32_t full = (int32_t)((uint64_t)(VU_DMA_FRAMES + frames) * 1000000u / rate);
+    if (lead < 0) {
+        s_vu_end_us = now; /* start, or the output ran dry */
+    } else if (lead > full) {
+        s_vu_end_us = now + (uint32_t)full;
     }
-    taskENTER_CRITICAL(&s_vu_mux);
-    s_vu_sq[0] += sl;
-    s_vu_sq[1] += sr;
-    s_vu_n += (uint32_t)frames;
-    if (s_vu_n > 32768) {
-        /* nobody takes (no VU on this screen): forget the old part, keep it bounded */
-        s_vu_sq[0] >>= 1;
-        s_vu_sq[1] >>= 1;
-        s_vu_n >>= 1;
+    for (int at = 0; at < frames; at += step) {
+        int n = frames - at < step ? frames - at : step;
+        uint64_t sl = 0;
+        uint64_t sr = 0;
+        if (ch >= 2) {
+            const int16_t *p = pcm + 2 * at;
+            for (int i = 0; i < n; i++) {
+                int32_t l = p[2 * i];
+                int32_t r = p[2 * i + 1];
+                sl += (uint32_t)(l * l);
+                sr += (uint32_t)(r * r);
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                int32_t v = pcm[at + i];
+                sl += (uint32_t)(v * v);
+            }
+            sr = sl;
+        }
+        taskENTER_CRITICAL(&s_vu_mux);
+        vu_slice_t *s = &s_vu_ring[s_vu_w % VU_SLICES];
+        s->sq[0] = sl;
+        s->sq[1] = sr;
+        s->n = (uint32_t)n;
+        s->at = s_vu_end_us;
+        s_vu_w++;
+        s_vu_end_us += (uint32_t)((uint64_t)n * 1000000u / rate);
+        taskEXIT_CRITICAL(&s_vu_mux);
     }
-    taskEXIT_CRITICAL(&s_vu_mux);
 }
 
 /* RMS since the last call, sine-calibrated (full-scale sine = 32767), 0..32767.
@@ -1507,15 +1650,27 @@ static void vu_note(const int16_t *pcm, int frames, int ch)
  * or 100% would only reach a quarter of the meter on the PCM5102 route. */
 void player_vu_take(int *left, int *right)
 {
-    uint64_t sq[2];
-    uint32_t n;
+    static int s_last[2];
+    uint64_t sq[2] = {0, 0};
+    uint32_t n = 0;
+    uint32_t now = vu_now_us();
     taskENTER_CRITICAL(&s_vu_mux);
-    sq[0] = s_vu_sq[0];
-    sq[1] = s_vu_sq[1];
-    n = s_vu_n;
-    s_vu_sq[0] = 0;
-    s_vu_sq[1] = 0;
-    s_vu_n = 0;
+    if (s_vu_w - s_vu_r > VU_SLICES) {
+        s_vu_r = s_vu_w - VU_SLICES; /* nobody looked for a while: the old ones are gone */
+    }
+    while (s_vu_r != s_vu_w) {
+        const vu_slice_t *s = &s_vu_ring[s_vu_r % VU_SLICES];
+        if ((int32_t)(s->at - now) > 0) {
+            break; /* still in the DMA */
+        }
+        if ((int32_t)(now - s->at) < 250000) {
+            sq[0] += s->sq[0];
+            sq[1] += s->sq[1];
+            n += s->n;
+        }
+        s_vu_r++;
+    }
+    bool sounding = (int32_t)(s_vu_end_us - now) > 0;
     taskEXIT_CRITICAL(&s_vu_mux);
     int lv[2] = {0, 0};
     if (n) {
@@ -1525,7 +1680,12 @@ void player_vu_take(int *left, int *right)
             float v = sqrtf((float)sq[c] / (float)n) * k;
             lv[c] = v > 32767.0f ? 32767 : (int)v;
         }
+    } else if (sounding) {
+        lv[0] = s_last[0]; /* two looks within one slice (full redraw + VU tick) */
+        lv[1] = s_last[1];
     }
+    s_last[0] = lv[0];
+    s_last[1] = lv[1];
     if (left) {
         *left = lv[0];
     }
@@ -2167,7 +2327,8 @@ static void decode_feed(esp_audio_simple_dec_handle_t dec, uint8_t *data, size_t
                     uint32_t fr = out.decoded_size / ((uint32_t)info.channel * (info.bits_per_sample / 8));
                     s_trk_us += (uint64_t)fr * 1000000ull / info.sample_rate;
                 }
-                if (info.bitrate >= 8000 && info.bitrate <= 1500000) {
+                /* FLAC is always measured: a decoder may report the PCM rate for it */
+                if (kind != KIND_FLAC && info.bitrate >= 8000 && info.bitrate <= BR_MAX_BPS) {
                     s_br_bps = (int)info.bitrate;
                 } else if (info.sample_rate && info.channel && info.bits_per_sample >= 8) {
                     /* MP3/FLAC/OGG often report no bitrate: measure it (compressed bytes
@@ -2175,7 +2336,7 @@ static void decode_feed(esp_audio_simple_dec_handle_t dec, uint8_t *data, size_t
                     s_est_frames += out.decoded_size / ((uint32_t)info.channel * (info.bits_per_sample / 8));
                     if (s_est_frames >= (uint64_t)info.sample_rate * 4) {
                         uint64_t br = s_est_bytes * 8ull * info.sample_rate / s_est_frames;
-                        if (br >= 8000 && br <= 1500000) {
+                        if (br >= 8000 && br <= BR_MAX_BPS) {
                             s_br_bps = (int)br;
                         }
                         s_est_bytes = 0;
@@ -2317,6 +2478,10 @@ static void decode_segment(esp_audio_simple_dec_handle_t dec, uint8_t *data, siz
                 b = (nx < len) ? nx : len;
             }
             off = from;
+        }
+        if (fresh && kind == KIND_FLAC) {
+            player_flac_fix_header(data + off, len - off);
+            flac_read_tags(data + off, len - off);
         }
     }
     decode_feed(dec, data ? data + off : NULL, (data && len > off) ? len - off : 0, pcm, pcm_cap, kind, 0);
@@ -2512,7 +2677,11 @@ static void play_task(void *arg)
          * Icecast burst usually gives it at once). Without it the player started on the
          * first chunk and kept a 1-2 chunk cushion forever — every Wi-Fi hiccup = gap. */
         if (seg->fresh && !seg->eos && s_src != SRC_SD && !s_chime) {
-            play_prebuffer(seg->gen, buf_full_bytes() * 3 / 5, 6000);
+            int want = buf_full_bytes() * 3 / 5;
+            if (seg->kind == KIND_FLAC && want < FLAC_START_BYTES) {
+                want = FLAC_START_BYTES;
+            }
+            play_prebuffer(seg->gen, want, 6000);
         }
         /* Network underrun (slow server): playing each small piece the moment it comes
          * gives choppy sound with many short gaps. Refill about half the buffer first —
@@ -2547,15 +2716,17 @@ static int buf_full_bytes(void)
     if (br < 8000) {
         br = (s_codec[0] == 'F') ? 512000 : 128000;
     }
-    if (br > 1500000) {
-        br = 1500000;
+    if (br > BR_MAX_BPS) {
+        br = BR_MAX_BPS;
     }
     int healthy = (br / 8) * 5;
     if (healthy < 32 * 1024) {
         healthy = 32 * 1024;
     }
-    if (healthy > 512 * 1024) {
-        healthy = 512 * 1024;
+    /* The cap was 512 KB: only 2.3 s of a 1.8 Mbit/s FLAC, shown as 100%. 20 chunks is where
+     * play_prebuffer() stops waiting too. */
+    if (healthy > 20 * CHUNK_CAP) {
+        healthy = 20 * CHUNK_CAP;
     }
     return healthy;
 }
@@ -3049,6 +3220,7 @@ static void icy_apply_meta(const char *meta)
         char title[96];
         if (icy_copy_field(meta, "StreamTitle=", title, sizeof(title)) ||
             icy_copy_field(meta, "Title=", title, sizeof(title))) {
+            s_icy_titles = title[0] != 0;
             meta_set_track(title);
         }
     }
@@ -3261,6 +3433,7 @@ static void icy_run(const char *url, uint32_t gen, int kind)
             icy.metaint = atoi(mh);
         }
         int metaint = icy.metaint;
+        s_icy_titles = false;
         if (metaint < 0) {
             metaint = 0;
         }
@@ -3659,6 +3832,8 @@ static bool file_next_sd(char *url, size_t url_n, char *vfs, size_t vfs_n, uint3
         return false;
     }
     sd_set_playing(next);
+    s_title[0] = 0; /* a file without tags kept those of the previous one */
+    s_artist[0] = 0;
     snprintf(url, url_n, "sd:%s", path);
     portENTER_CRITICAL(&s_url_mux);
     strlcpy(s_url, url, sizeof(s_url));
