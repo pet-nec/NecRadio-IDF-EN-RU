@@ -55,8 +55,8 @@ static void norm(const char *in, char *out, size_t n)
     out[o++] = ' ';
     while (*in && o + 4 < n) {
         uint32_t c = u8_next(&in);
-        if (c == '\'' || c == '`' || c == 0x2019 || c == 0x2018) {
-            continue; /* don't = dont */
+        if (c == '\'' || c == '`' || c == 0x2019 || c == 0x2018 || c == 0xFEFF || (c >= 0x300 && c < 0x370)) {
+            continue; /* don't = dont; the invisible BOM; accents sent as separate characters */
         }
         if (c >= 'A' && c <= 'Z') {
             c += 32;
@@ -69,6 +69,8 @@ static void norm(const char *in, char *out, size_t n)
         }
         if (c == 0x451) {
             c = 0x435; /* yo = ye */
+        } else if (c == 0x439) {
+            c = 0x438; /* short i = i: some stations lose the mark above it */
         }
         if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
             out[o++] = (char)c;
@@ -116,8 +118,13 @@ static bool words_in(const char *a, const char *b)
     return words_all(a, b) || words_all(b, a);
 }
 
-void art_fix_artist(const char *in, char *out, size_t n)
+void art_fix_artist(const char *raw, char *out, size_t n)
 {
+    char in[NORM_MAX];
+    if (strncmp(raw, "\xEF\xBB\xBF", 3) == 0) {
+        raw += 3; /* invisible UTF-8 mark before the name */
+    }
+    art_clean_title(raw, in, sizeof(in)); /* "D. White feat Soulya ID" -> "D. White" */
     const char *c = strchr(in, ',');
     if (c && c > in) {
         const char *first = c + 1;
@@ -130,13 +137,20 @@ void art_fix_artist(const char *in, char *out, size_t n)
             snprintf(out, n, "%s %.*s", first, (int)last_n, in);
             return;
         }
+        /* "SURNAME, NAMESURNAME, NAME": two Russian singers glued together. The first
+         * surname and the title are enough to find the song. */
+        if (strchr(first, ',') && !memchr(in, ' ', last_n) && art_has_cyrillic(in) && last_n < n) {
+            snprintf(out, n, "%.*s", (int)last_n, in);
+            return;
+        }
     }
     snprintf(out, n, "%s", in);
 }
 
 void art_clean_title(const char *in, char *out, size_t n)
 {
-    static const char *const k_cut[] = {"(", "[", "|", " feat.", " feat ", " ft.", " ft ", " Feat.", " Ft."};
+    static const char *const k_cut[] = {"(", "[", "|", " feat.", " feat ", " ft.", " ft ", " Feat.", " Feat ", " Ft.",
+                                        " FEAT.", " FEAT ", " FT."};
     while (*in == ' ') {
         in++;
     }
@@ -185,6 +199,29 @@ void art_url_add(char *url, size_t n, const char *text)
     url[o] = 0;
 }
 
+/* same letters, spaces do not count: "gudbai" = "gud bai" */
+static bool same_squeezed(const char *a, const char *b)
+{
+    bool any = false;
+    for (;;) {
+        while (*a == ' ') {
+            a++;
+        }
+        while (*b == ' ') {
+            b++;
+        }
+        if (*a != *b) {
+            return false;
+        }
+        if (!*a) {
+            return any;
+        }
+        any = true;
+        a++;
+        b++;
+    }
+}
+
 int art_match(const char *want_artist, const char *want_title, const char *artist, const char *title)
 {
     char a[NORM_MAX], b[NORM_MAX], t[NORM_MAX];
@@ -202,9 +239,26 @@ int art_match(const char *want_artist, const char *want_title, const char *artis
     if (a[1] && strcmp(a, b) == 0) {
         return 3;
     }
+    if (same_squeezed(a, b)) {
+        return 2;
+    }
+    /* "Baby Tonight (Devochka noch)": the wanted title is the one in brackets */
+    const char *open = strchr(title, '(');
+    const char *close = open ? strchr(open, ')') : NULL;
+    if (close && (size_t)(close - open) < sizeof(t)) {
+        memcpy(t, open + 1, (size_t)(close - open) - 1);
+        t[close - open - 1] = 0;
+        norm(t, b, sizeof(b));
+        if (same_squeezed(a, b)) {
+            return 2;
+        }
+    }
     /* "Song - Radio Edit", "Song (Live)": the wanted title must start the found one */
     art_clean_title(title, t, sizeof(t));
     norm(t, b, sizeof(b));
+    if (same_squeezed(a, b)) {
+        return 2;
+    }
     return a[1] && b[1] && (strncmp(a, b, strlen(a)) == 0 || strncmp(b, a, strlen(b)) == 0) ? 2 : 0;
 }
 

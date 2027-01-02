@@ -1,5 +1,6 @@
 #include "display.h"
 #include "display_font.h"
+#include "saver_font.h"
 #include "display_spi.h"
 #include "wallpaper.h"
 #include "board.h"
@@ -3952,61 +3953,54 @@ void display_draw_menu_icons(const char *const *labels, const signed char *icons
     }
 }
 
-/* text of the clock page; over a cover with a black shadow, a cover can have any colour */
-static void saver_text(const uint16_t *bg, int x, int y, const char *s, int sc)
+/* Text of the clock page; over a cover with a soft black shadow, a cover can have any colour. */
+static void saver_text(const uint16_t *bg, const saver_font_t *f, int x, int y, const char *s, int px)
 {
     if (bg) {
-        display_draw_utf8_ex(x + sc, y + sc, 0x0000, s, sc);
+        int d = px >= 50 ? 2 : 1;
+        saver_font_draw(f, s_fb, s_w, s_h, x + d, y + d, s, px, 0x0000, 200);
+        saver_font_draw(f, s_fb, s_w, s_h, x - 1, y, s, px, 0x0000, 110);
     }
-    display_draw_utf8_ex(x, y, COL_ACCENT, s, sc);
+    saver_font_draw(f, s_fb, s_w, s_h, x, y, s, px, COL_ACCENT, 255);
+}
+
+/* the font size for this panel, smaller if the text would be wider than room */
+static int saver_px(const saver_font_t *f, const char *s, int room)
+{
+    int px = f->px * TFT_H / 320;
+    px = px > f->px ? f->px : px < 11 ? 11 : px;
+    while (px > 8 && saver_font_width(f, s, px) > room) {
+        px--;
+    }
+    return px;
 }
 
 void display_draw_saver_clock(const uint16_t *bg, const char *time, const char *weekday, const char *date)
 {
+    if (!s_fb) {
+        return;
+    }
     if (s_mu) {
         xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
     }
-    if (bg && s_fb) {
+    if (bg) {
         memcpy(s_fb, bg, (size_t)s_w * (size_t)s_h * sizeof(uint16_t));
     } else {
         display_fill_bg();
     }
-    int small = (TFT_W <= 320 || TFT_H <= 240);
-    int sc = small ? 1 : 2;
-    int foot = small ? (TFT_H - 8) : (TFT_H - 10);
+    int foot = s_h - (TFT_H > 240 ? 12 : 9);
     if (weekday && weekday[0]) {
-        saver_text(bg, 8, foot, weekday, sc);
+        int px = saver_px(&saver_font_text, weekday, s_w / 2 - 8);
+        saver_text(bg, &saver_font_text, 8, foot, weekday, px);
     }
     if (time && time[0]) {
-        /* full size where it fits; tiny panels (ST7735 160x128) scale it down so
-         * HH:MM:SS is not cut at the right edge */
-        int pct = 100;
-        int tw = display_logisoso_width(time);
-        int room = s_w - 8;
-        if (tw > room && tw > 0) {
-            pct = room * 100 / tw;
-            tw = display_logisoso_width_pct(time, pct);
-            while (pct > 10 && tw > room) {
-                pct -= 2;
-                tw = display_logisoso_width_pct(time, pct);
-            }
-        }
-        int x = (s_w - tw) / 2;
-        if (x < 2) {
-            x = 2;
-        }
-        for (int sh = bg ? 2 : 0; sh >= 0; sh -= 2) { /* shadow first, then the digits */
-            uint16_t col = sh ? 0x0000 : COL_ACCENT;
-            if (pct == 100) {
-                display_draw_logisoso(x + sh, UY(200) + sh, col, time);
-            } else {
-                display_draw_logisoso_pct(x + sh, UY(200) + sh, col, time, pct);
-            }
-        }
+        int px = saver_px(&saver_font_time, time, s_w - 12);
+        int x = (s_w - saver_font_width(&saver_font_time, time, px)) / 2;
+        saver_text(bg, &saver_font_time, x, UY(200), time, px);
     }
     if (date && date[0]) {
-        int dw = display_utf8_width_ex(date, sc);
-        saver_text(bg, s_w - dw - 8, foot, date, sc);
+        int px = saver_px(&saver_font_text, date, s_w / 2 - 8);
+        saver_text(bg, &saver_font_text, s_w - saver_font_width(&saver_font_text, date, px) - 8, foot, date, px);
     }
     display_flush();
     if (s_mu) {

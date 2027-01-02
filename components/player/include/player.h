@@ -21,6 +21,10 @@ uint32_t player_play_audius(const char *url, const char *title, const char *arti
 /* Jamendo track as SRC_JAMENDO; ja_track_eof() when it has played */
 uint32_t player_play_jamendo(const char *url, const char *title, const char *artist);
 uint32_t player_gen(void);
+/* HLS: on-air time of the sound heard now, ms since 1970; 0 = the stream does not tell it */
+int64_t player_air_ms(void);
+/* Song title that did not come with the stream (emg_meta.c); ignored if gen is over. */
+void player_air_title(uint32_t gen, const char *artist, const char *title);
 /* SD / DLNA pipeline held by player_pause() */
 bool player_is_paused(void);
 void player_play_index(int idx);

@@ -6,6 +6,7 @@
 #include "art_search.h"
 #include "cJSON.h"
 #include "display.h"
+#include "emg_meta.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -57,6 +58,8 @@ static const uint16_t *volatile s_art_shown; /* NULL = wallpaper */
 EXT_RAM_BSS_ATTR static char s_art_artist[96];
 EXT_RAM_BSS_ATTR static char s_art_title[96];
 EXT_RAM_BSS_ATTR static char s_art_hint[256]; /* cover link of the music service, big size */
+EXT_RAM_BSS_ATTR static char s_art_air[256];  /* cover link of the radio song (emg_meta.c) */
+static uint32_t s_art_air_gen;                /* player generation it belongs to */
 static volatile uint32_t s_art_gen;
 static volatile bool s_art_need;
 static int s_art_fail;
@@ -69,7 +72,7 @@ static TickType_t s_cover_retry_at;
 static int s_tw;
 static int s_th;
 static uint16_t *s_tgt;
-static bool s_fill; /* picture covers the whole target (edges cut) instead of fitting inside */
+static int s_fit[4]; /* x, y, w, h of the last picture inside the target */
 
 static void target_logo(void)
 {
@@ -179,7 +182,7 @@ static void logo_fit(uint32_t sw, uint32_t sh, int *ox, int *oy, int *dw, int *d
         *dh = s_th;
         return;
     }
-    if ((sw * (uint32_t)s_th > sh * (uint32_t)s_tw) != s_fill) {
+    if (sw * (uint32_t)s_th > sh * (uint32_t)s_tw) {
         *dw = s_tw;
         *dh = (int)((sh * (uint32_t)s_tw) / sw);
         if (*dh < 1) {
@@ -194,6 +197,10 @@ static void logo_fit(uint32_t sw, uint32_t sh, int *ox, int *oy, int *dw, int *d
     }
     *ox = (s_tw - *dw) / 2;
     *oy = (s_th - *dh) / 2;
+    s_fit[0] = *ox;
+    s_fit[1] = *oy;
+    s_fit[2] = *dw;
+    s_fit[3] = *dh;
 }
 
 static void put_px(int dx, int dy, uint8_t r, uint8_t g, uint8_t b)
@@ -1205,6 +1212,51 @@ static void art_dim(uint16_t *p)
     }
 }
 
+/* One row or column: the picture of n pixels at "from" becomes len pixels. Not evenly: the
+ * middle (faces, text) stays almost as it is, the outer parts take most of the stretching. */
+static void art_stretch_line(uint16_t *line, int step, int len, int from, int n, uint16_t *tmp)
+{
+    const float k = 1.2f; /* 1 = evenly, 1.5 = the very edge would be smeared without end */
+    for (int i = 0; i < n; i++) {
+        tmp[i] = line[(from + i) * step];
+    }
+    for (int i = 0; i < len; i++) {
+        float u = (float)(2 * i + 1) / (float)len - 1.0f; /* -1 .. 1 */
+        float s = ((k * u + (1.0f - k) * u * u * u) + 1.0f) * 0.5f * (float)n - 0.5f;
+        s = s < 0.0f ? 0.0f : s > (float)(n - 1) ? (float)(n - 1) : s;
+        int a = (int)s;
+        int b = a + 1 < n ? a + 1 : a;
+        uint32_t f = (uint32_t)((s - (float)a) * 32.0f);
+        /* blend two RGB565 pixels at once: the colours spread over 32 bits with gaps */
+        uint32_t pa = (tmp[a] | ((uint32_t)tmp[a] << 16)) & 0x07E0F81F;
+        uint32_t pb = (tmp[b] | ((uint32_t)tmp[b] << 16)) & 0x07E0F81F;
+        uint32_t m = ((pa * (32 - f) + pb * f) >> 5) & 0x07E0F81F;
+        line[i * step] = (uint16_t)(m | (m >> 16));
+    }
+}
+
+/* The whole cover is in the middle of the screen: widen it over the empty stripes. */
+static void art_stretch(uint16_t *buf)
+{
+    const int x = s_fit[0], y = s_fit[1], w = s_fit[2], h = s_fit[3];
+    uint16_t *tmp = heap_caps_malloc((size_t)(TFT_W > TFT_H ? TFT_W : TFT_H) * sizeof(uint16_t),
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) {
+        return;
+    }
+    if (w < TFT_W && x >= 0) {
+        for (int r = 0; r < TFT_H; r++) {
+            art_stretch_line(buf + (size_t)r * TFT_W, 1, TFT_W, x, w, tmp);
+        }
+    }
+    if (h < TFT_H && y >= 0) {
+        for (int c = 0; c < TFT_W; c++) {
+            art_stretch_line(buf + c, TFT_W, TFT_H, y, h, tmp);
+        }
+    }
+    free(tmp);
+}
+
 enum { ART_NONE, ART_OK, ART_NET };
 
 /* picture link -> back buffer */
@@ -1213,11 +1265,12 @@ static int art_picture(const char *url)
     s_tw = TFT_W;
     s_th = TFT_H;
     s_tgt = s_art_buf[s_art_back];
-    s_fill = true;
     vTaskPrioritySet(NULL, NR_PRIO_NET);
     bool ok = fetch_logo(url);
     vTaskPrioritySet(NULL, NR_PRIO_UI);
-    s_fill = false;
+    if (ok) {
+        art_stretch(s_tgt);
+    }
     target_logo();
     return ok ? ART_OK : ART_NONE;
 }
@@ -1304,12 +1357,16 @@ static bool art_step(void)
     strlcpy(title, s_art_title, sizeof(title));
     strlcpy(hint, s_art_hint, sizeof(hint));
     uint32_t gen = s_art_gen;
+    bool air = s_art_air[0] && s_art_air_gen == player_gen() && player_source() == SRC_STREAM;
+    if (air) {
+        strlcpy(hint, s_art_air, sizeof(hint));
+    }
     portEXIT_CRITICAL(&s_req_mux);
     art_fix_artist(raw, artist, sizeof(artist));
     play_source_t src = player_source();
     bool svc = src == SRC_YANDEX || src == SRC_AUDIUS || src == SRC_JAMENDO;
 
-    int res = svc && hint[0] ? art_picture(hint) : ART_NONE;
+    int res = (svc || air) && hint[0] ? art_picture(hint) : ART_NONE;
     bool net = false;
     for (int i = 0; i < 3 && res != ART_OK && artist[0] && gen == s_art_gen; i++) {
         res = art_lookup(i, artist, title, gen);
@@ -1335,6 +1392,14 @@ static bool art_step(void)
         s_redraw();
     }
     return true;
+}
+
+void logo_art_song_cover(uint32_t gen, const char *url)
+{
+    portENTER_CRITICAL(&s_req_mux);
+    strlcpy(s_art_air, url, sizeof(s_art_air));
+    s_art_air_gen = gen;
+    portEXIT_CRITICAL(&s_req_mux);
 }
 
 void logo_art_track(const char *artist, const char *title)
@@ -1497,5 +1562,6 @@ esp_err_t logo_start(void)
     if (ok != pdPASS) {
         xTaskCreatePinnedToCore(logo_task, "logo", 4096, NULL, NR_PRIO_UI, NULL, NR_CORE_NET);
     }
+    emg_meta_start();
     return ESP_OK;
 }

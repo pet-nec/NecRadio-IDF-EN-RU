@@ -1,6 +1,7 @@
 #include "nr_svc.h"
 #include "esp_attr.h"
 #include "player.h"
+#include "air_time.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -199,6 +200,7 @@ typedef struct {
     int      fresh;
     int      eos;
     uint32_t gen;
+    int64_t  air_ms;    /* HLS: when this piece was on air, ms since 1970; 0 = unknown */
 } hls_buf_t;
 
 static char s_cookie[192];
@@ -264,6 +266,10 @@ static volatile int s_main_paused;
 static char s_url[512];
 static char s_title[96];
 static char s_artist[96];
+/* HLS with dates in the playlist: on-air time of the piece being decoded (s_url_mux) */
+static int64_t s_air_ms;
+static TickType_t s_air_tick;
+static uint32_t s_air_gen;
 static void (*s_stream_url_cb)(const char *url);
 static void meta_set_track(const char *text);
 static void meta_set_parts(const char *artist, const char *title);
@@ -575,6 +581,24 @@ static bool next_uri_line(char *body, char **cursor, char *line, size_t line_sz)
     return false;
 }
 
+/* Is this variant a better choice than the one of best bit/s (0 = none yet)? The best sound up
+ * to HLS_BEST_BPS: a 10 s segment of that still fits in SEG_CAP. Above it, and for streams
+ * with a picture, the smallest one. */
+#define HLS_BEST_BPS 140000
+static bool variant_better(const char *inf, int bw, int best)
+{
+    if (bw <= 0) {
+        return false;
+    }
+    if (strstr(inf, "RESOLUTION=") || strstr(inf, "avc1") || strstr(inf, "hvc1")) {
+        return !best || bw <= best;
+    }
+    if (!best || best > HLS_BEST_BPS) {
+        return !best || bw < best;
+    }
+    return bw <= HLS_BEST_BPS && bw > best;
+}
+
 static bool resolve_media_playlist(const char *url, char *media, size_t media_sz, int *as_hls)
 {
     if (as_hls) {
@@ -624,7 +648,7 @@ static bool resolve_media_playlist(const char *url, char *media, size_t media_sz
             return true;
         }
         if (strstr(body, "#EXT-X-STREAM-INF")) {
-            int best_score = 0x7fffffff;
+            int best_score = 0;
             char best[512] = {0};
             char *p = body;
             while (p) {
@@ -646,7 +670,7 @@ static bool resolve_media_playlist(const char *url, char *media, size_t media_sz
                 int bw = parse_bandwidth(inf_line);
                 char *cur = nl + 1;
                 char ref[384];
-                if (next_uri_line(body, &cur, ref, sizeof(ref)) && bw > 0 && bw <= best_score) {
+                if (next_uri_line(body, &cur, ref, sizeof(ref)) && variant_better(inf_line, bw, best_score)) {
                     best_score = bw;
                     strlcpy(best, ref, sizeof(best));
                 }
@@ -744,9 +768,11 @@ static size_t ts_to_adts(uint8_t *buf, size_t n)
     return w;
 }
 
-static int collect_segments(char *body, char segs[][384], char titles[][96], int max)
+static int collect_segments(char *body, char segs[][384], char titles[][96], int64_t *air, int max)
 {
     int n = 0;
+    int64_t at = 0; /* on-air time of the next segment */
+    int dur_ms = 0;
     char pending[96] = {0};
     char *p = body;
     while (p && *p && n < max) {
@@ -763,12 +789,19 @@ static int collect_segments(char *body, char segs[][384], char titles[][96], int
         }
         if (!strncmp(line, "#EXTINF:", 8)) {
             const char *comma = strchr(line, ',');
+            dur_ms = (int)(strtof(line + 8, NULL) * 1000.0f);
             pending[0] = 0;
             if (comma && comma[1] && comma[1] != '\r') {
                 strlcpy(pending, comma + 1, sizeof(pending));
             }
+        } else if (!strncmp(line, "#EXT-X-PROGRAM-DATE-TIME:", 25)) {
+            at = air_time_ms(line + 25);
         } else if (line[0] && line[0] != '#') {
             strlcpy(segs[n], line, 384);
+            air[n] = at;
+            if (at) {
+                at += dur_ms;
+            }
             if (titles) {
                 strlcpy(titles[n], pending, 96);
             }
@@ -778,6 +811,23 @@ static int collect_segments(char *body, char segs[][384], char titles[][96], int
         p = nl ? nl + 1 : p + strlen(p);
     }
     return n;
+}
+
+/* Which segment to begin with. Normally the last but one; but some stations ask players to
+ * start from the beginning of the (one minute long) list, and their song titles are timed for
+ * that: #EXT-X-START:TIME-OFFSET=0. It also gives a far bigger reserve against hiccups.
+ * A list that does not fit in MAX_SEGS may be hours long: not from its beginning. */
+static int first_segment(const char *body, int n)
+{
+    const char *p = strstr(body, "#EXT-X-START:");
+    p = p ? strstr(p, "TIME-OFFSET=") : NULL;
+    if (p && n < MAX_SEGS) {
+        float off = strtof(p + 12, NULL);
+        if (off >= 0.0f && off < 1.0f && p[12] != '-') {
+            return 0;
+        }
+    }
+    return n > 1 ? n - 2 : 0;
 }
 
 static int parse_media_seq(const char *body)
@@ -2692,6 +2742,13 @@ static void play_task(void *arg)
         /* An EOS-only segment must still flush the decoder: FLAC/OGG/M4A keep the last
          * frame(s) in the parser until eos, so the end of every file was cut off. */
         s_dec_gen = seg->gen;
+        if (seg->air_ms) {
+            portENTER_CRITICAL(&s_url_mux);
+            s_air_ms = seg->air_ms;
+            s_air_tick = xTaskGetTickCount();
+            s_air_gen = seg->gen;
+            portEXIT_CRITICAL(&s_url_mux);
+        }
         decode_segment(dec, (seg->buf && seg->len) ? seg->buf : NULL, seg->buf ? seg->len : 0, &pcm, &pcm_cap,
                        seg->kind, seg->fresh, seg->eos);
         if (seg->eos && seg->gen == s_gen && !s_abort) {
@@ -3071,7 +3128,8 @@ static void hls_run(const char *master, uint32_t gen)
 
         char segs[MAX_SEGS][384];
         char titles[MAX_SEGS][96];
-        int n = collect_segments(body, segs, titles, MAX_SEGS);
+        int64_t air[MAX_SEGS];
+        int n = collect_segments(body, segs, titles, air, MAX_SEGS);
         if (n <= 0) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
@@ -3089,7 +3147,7 @@ static void hls_run(const char *master, uint32_t gen)
                 start = 0;
             }
         } else if (!started) {
-            start = n > 1 ? n - 2 : 0;
+            start = first_segment(body, n);
         } else if (last[0]) {
             start = n;
             for (int i = 0; i < n; i++) {
@@ -3117,6 +3175,7 @@ static void hls_run(const char *master, uint32_t gen)
             seg->cap = SEG_CAP;
             seg->kind = KIND_AAC;
             seg->fresh = first_seg ? 1 : 0;
+            seg->air_ms = air[i];
             seg->buf = heap_caps_malloc(SEG_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (!seg->buf) {
                 free(seg);
@@ -3139,6 +3198,12 @@ static void hls_run(const char *master, uint32_t gen)
                 continue;
             }
             seg->len = es;
+            /* a minute of sound may be waiting in the queue: give the unused part back */
+            uint8_t *fit = heap_caps_realloc(seg->buf, es + 16, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (fit) {
+                seg->buf = fit;
+                seg->cap = es + 16;
+            }
             int sniffed = sniff_kind(seg->buf, seg->len);
             if (sniffed == KIND_MP3 || sniffed == KIND_AAC) {
                 hls_kind = sniffed;
@@ -3183,14 +3248,16 @@ static bool icy_copy_field(const char *meta, const char *key, char *out, size_t 
         return false;
     }
     p += strlen(key);
+    char q = 0;
     if (*p == '\'' || *p == '"') {
-        p++;
+        q = *p++;
     }
     while (*p == ' ') {
         p++;
     }
     size_t i = 0;
-    while (p[i] && p[i] != '\'' && p[i] != '"' && p[i] != ';' && i + 1 < n) {
+    /* The quote ends the text only before ';' or at the very end: "Devil's Plan" has one inside */
+    while (p[i] && i + 1 < n && !(q ? p[i] == q && (p[i + 1] == ';' || !p[i + 1]) : p[i] == ';')) {
         out[i] = p[i];
         i++;
     }
@@ -3220,8 +3287,10 @@ static void icy_apply_meta(const char *meta)
         char title[96];
         if (icy_copy_field(meta, "StreamTitle=", title, sizeof(title)) ||
             icy_copy_field(meta, "Title=", title, sizeof(title))) {
-            s_icy_titles = title[0] != 0;
-            meta_set_track(title);
+            /* some servers put an invisible UTF-8 mark (BOM) before the artist */
+            const char *from = strncmp(title, "\xEF\xBB\xBF", 3) == 0 ? title + 3 : title;
+            s_icy_titles = from[0] != 0;
+            meta_set_track(from);
         }
     }
     char art[256];
@@ -4183,6 +4252,28 @@ uint32_t player_play_renderer(const char *url, const char *title, const char *ar
 uint32_t player_gen(void)
 {
     return s_gen;
+}
+
+int64_t player_air_ms(void)
+{
+    portENTER_CRITICAL(&s_url_mux);
+    int64_t at = s_air_gen == s_gen ? s_air_ms : 0;
+    TickType_t t = s_air_tick;
+    portEXIT_CRITICAL(&s_url_mux);
+    /* the decoder runs as fast as the sound plays; the I2S DMA holds another 0.2 s */
+    return at ? at + (int64_t)pdTICKS_TO_MS(xTaskGetTickCount() - t) - 200 : 0;
+}
+
+void player_air_title(uint32_t gen, const char *artist, const char *title)
+{
+    if (gen != s_gen || s_src != SRC_STREAM || s_chime) {
+        return;
+    }
+    if (strcmp(s_artist, artist) != 0 || strcmp(s_title, title) != 0) {
+        strlcpy(s_artist, artist, sizeof(s_artist));
+        strlcpy(s_title, title, sizeof(s_title));
+        ESP_LOGI(TAG, "track %s%s%s", s_artist, s_artist[0] ? " - " : "", s_title);
+    }
 }
 
 bool player_is_paused(void)

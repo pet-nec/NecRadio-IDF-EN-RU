@@ -9,8 +9,8 @@
 bool art_has_cyrillic(const char *s);
 /* "Song (Live) [feat. X] |2|" -> "Song" */
 void art_clean_title(const char *in, char *out, size_t n);
-/* "ANTONOV, YURI" -> "YURI ANTONOV" (some stations put the surname first) */
-void art_fix_artist(const char *in, char *out, size_t n);
+/* "ANTONOV, YURI" -> "YURI ANTONOV" (some stations put the surname first), "X feat Y" -> "X" */
+void art_fix_artist(const char *raw, char *out, size_t n);
 /* append text percent-encoded; a character that does not fit is left out whole */
 void art_url_add(char *url, size_t n, const char *text);
 /* 0 = another song, 2 = same song in another version, 3 = exact title */
