@@ -9,7 +9,7 @@ if(DEFINED ENV{NECRADIO_VERSION} AND NOT "$ENV{NECRADIO_VERSION}" STREQUAL "")
     set(PROJECT_VER "$ENV{NECRADIO_VERSION}")
     string(REGEX REPLACE "^v" "" PROJECT_VER "${PROJECT_VER}")
 else()
-    set(PROJECT_VER "2.8.15")
+    set(PROJECT_VER "2.8.16")
 endif()
 project(NecRadio)
 # The project is built for debugging (-Og). These parts run on the core that also receives
